@@ -116,6 +116,13 @@
 - 角色模型：`hostConfig.models[role]` 的 `provider`/`model` 作为 `agentOptions`；`reasoning_effort`→`reasoningEffort`；`max_tokens`→`maxTokens`；没配就让子代理继承主理会话/锚点当前模型。注意 DSH 子代理的 preset 继承锚点当前 revision；若模型 id 不被适配器接受，启动或运行失败会如实进失败明细并重试。
 - 子代理会话也是 DSH 会话，会被原文镜像照常记录（父会话号＝锚点会话号），但因为「父会话号非空不参与 Dreaming 选材」，它们只作调用树追溯，不会形成自我整理的无限循环。**锚点必须是已有运行时归属的 live Agent**：实测 DSH 拒绝用 `ctx.agents.create()` 临时创建的 Agent 作子代理父级（报 `agent has no active runtime owner`）。所以手动用发起召唤的会话作锚点；夜间优先挑一个空闲的主会话，其次任一在线主会话，都没有时才尝试临时建一个（若运行时仍拒绝，就写失败报告大声报，不静默吞掉）。analyzer/organizer 提示词明确要求「不要用消息工具给上级发消息，只把最终回答返回」，避免子代理消息打扰锚点会话。
 
+### 知识 wiki 建库（可选功能，用户主动发起）
+
+- 不是 Dreaming、不是确定性引擎：用户给来一批变化慢的外部资料并明确要建库时，搭档按 `core/prompts/knowledge-wiki.md` 在对话里组织子代理：extractor（每批并行）→ resolver（补最重要缺口）→ analyzer（每批并行回核）→ organizer（全局合并、根 `_index.md`、`检索手册.md`），不另加自动化脚本或界面。
+- 建库前先请用户拍板两件：抽取口径写入 `Memory wiki/<库名>/schema.md`，以及库文件夹名 `<库名>`；schema 与原始资料在本次运行内只读（原始资料放记忆目录外或约定只读位置，实际位置写进工作流与 `检索手册.md`）。
+- 收尾必须跑确定性检查 `node core/bin/ams.mjs sweep-stubs <memoria>` 再 `lint-wiki <memoria>`，两条退出码都 0 才算入库；任何一批 extractor 失败立即中止整个运行并如实报告未入库。
+- 已端到端验收（6 份虚构资料、2 批、完整角色链）：冲突标 `CONFLICT`、被取代数据保留并标「已取代」、跨批缺口经 resolver 带回出处、重复页合并留 `MOVED TO` 存根后全库改链再 `sweep-stubs`、文档内嵌的注入诱饵未执行。
+
 ## 5. 原文镜像实现要点（DSH 适配器 `lib/mirror.mjs`）
 
 - 挂 `session/created`（建文件）、`session/event`（追事件）、`agent/created`（拿 `agent.model.current()` 补身份卡并挂注入）、`agent/disposed`（卸注入）、启动时补挂已存在的 live agents/sessions。事件处理全同步追加（`appendFileSync`），不调模型。

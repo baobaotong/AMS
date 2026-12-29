@@ -1,0 +1,4 @@
+- insert:
+    - id: ams
+      name: ams
+      config: {}

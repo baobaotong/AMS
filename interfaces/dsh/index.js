@@ -1,0 +1,402 @@
+/**
+ * AMS 的 DSH 薄适配器（Host 插件）。
+ *
+ * 只做六件与 DSH 有关的事：
+ * 1. 会话原文镜像（session/created、session/event → Raw materials/会话原文/*.md）；
+ * 2. 注入（每会话挂一段 AMS 规则 + MEMORY.md；MEMORY.md 缺失/为空/超限时在提示词里大声报）；
+ * 3. 不注册检索工具，直接用 DSH 自带 read/grep/glob；
+ * 4. Dreaming 发起：dreaming 工具（手动）+ 每晚定时（仅 dreaming_host 匹配 dsh 时生效）；
+ * 5. 设置页/宿主配置（见 client.js 与 README）；
+ * 6. 安装与注册（profile 注册指针 + 从共享核心读规则/提示词）。
+ *
+ * 共享核心逻辑都在 `%USERPROFILE%\.agents\software\ams\lib\*.mjs`，本文件不实现业务规则。
+ */
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import { buildHostNote, buildMemorySection, SECTION_NAME, SECTION_ORDER } from './lib/inject.mjs'
+import { createMirror } from './lib/mirror.mjs'
+import { createRoleRunner, createUsageTracker } from './lib/dreaming-host.mjs'
+import { registerAmsRoutes } from './lib/settings.mjs'
+
+const require = createRequire(import.meta.url)
+
+export const name = 'ams'
+export const inject = ['tools']
+
+export function resolveDshHome(env = process.env, home = homedir()) {
+  return env.DSH_HOME && env.DSH_HOME.trim() ? resolve(env.DSH_HOME.trim()) : join(home, '.dsh')
+}
+
+export function resolveAmsDir(env = process.env, home = homedir()) {
+  return env.AMS_HOME && env.AMS_HOME.trim() ? resolve(env.AMS_HOME.trim()) : join(home, '.agents', 'software', 'ams')
+}
+
+export function loadCore(amsDir) {
+  const core = {}
+  for (const file of ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'dreaming']) {
+    Object.assign(core, require(join(amsDir, 'lib', `${file}.mjs`)))
+  }
+  return core
+}
+
+export function formatDreamingSummary(summary) {
+  if (!summary) return 'Dreaming 没有返回结果。'
+  if (summary.result === 'no_pending') return summary.message ?? '没有待整理的新会话。'
+  if (summary.result === '无效点名') return summary.error ?? '找不到点名的会话。'
+  if (summary.result === '非主理宿主') return summary.message
+  if (summary.result === '失败') {
+    let text = `❌ AMS Dreaming 失败：${summary.error ?? '见失败明细'}`
+    if (Array.isArray(summary.failures) && summary.failures.length > 0) {
+      text += `\n失败或未处理 ${summary.failures.length} 份：\n${summary.failures.slice(0, 5).map((f) => `- ${f.file}：${f.reason}`).join('\n')}`
+    }
+    if (summary.reportFile) text += `\n报告：${summary.reportFile}。失败会话次夜同批重试。`
+    return text
+  }
+  let text = `Dreaming ${summary.result}：待整理 ${summary.total} 份，成功 ${summary.success} 份，失败 ${summary.failed} 份；`
+    + `organizer ${summary.organizerDone ? '完成' : '未完成'}；_index.md ${summary.indexEntries} 条；`
+    + `MEMORY.md ${summary.memory?.lines ?? '?'} 行 / ${summary.memory?.bytes ?? '?'} 字节${summary.memory?.slimmed ? '（本轮触发瘦身）' : ''}；`
+    + `预估 ${Number(summary.estimatedCost ?? 0).toFixed(4)} 元 / 实际约 ${Number(summary.actualCost ?? 0).toFixed(4)} 元。`
+  if (Array.isArray(summary.failures) && summary.failures.length > 0) {
+    text += `\n失败明细：\n${summary.failures.slice(0, 5).map((f) => `- ${f.file}：${f.reason}`).join('\n')}`
+  }
+  if (summary.reportFile) text += `\n报告：${summary.reportFile}`
+  if (summary.notes) text += `\n${summary.notes}`
+  return text
+}
+
+export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaDir, logInfo, logError, usageTracker = null, onAnchorDisposed = null }) {
+  let busy = false
+
+  async function runDreamingNow({ trigger, onlySessions = null, preferredAgent = null }) {
+    const sys = core.loadSystemConfig(amsDir)
+    if (sys.config.dreaming_host !== 'dsh') {
+      return { result: '非主理宿主', message: `当前主理宿主是 ${sys.config.dreaming_host}，不在 DSH；请到那边发起记忆整理。` }
+    }
+    const hostCfg = core.loadHostConfig(hostConfigFile)
+    let anchorHandle = null
+    try {
+      const agentsSvc = ctx.get?.('agents')
+      // DSH 的子代理必须挂在已有运行时归属的 live Agent 下（ctx.agents.create 的临时 Agent 作父会报
+      // "agent has no active runtime owner"）。手动用发起会话；每晚定时挑一个空闲主会话，没有就挑任一主会话，
+      // 都没有才临时建一个（并容忍失败）。
+      let anchor = preferredAgent && agentsSvc?.get?.(preferredAgent.id) ? preferredAgent : null
+      const liveAgents = agentsSvc?.list?.() ?? []
+      if (!anchor) {
+        const main = liveAgents.find((a) => a && a.status === 'idle' && a.session?.header?.origin !== 'subagent')
+          ?? liveAgents.find((a) => a && a.session?.header?.origin !== 'subagent')
+        anchor = main ?? null
+      }
+      if (!anchor) {
+        if (!agentsSvc || typeof agentsSvc.create !== 'function') throw new Error('DSH agents 服务不可用，无法启动 Dreaming')
+        anchorHandle = await agentsSvc.create({ meta: { cwd: homedir(), origin: 'subagent' } })
+        anchor = anchorHandle.agent
+      }
+      const liveRunningIds = new Set((agentsSvc?.list?.() ?? []).filter((a) => a?.status === 'running').map((a) => String(a.id)))
+      const runRole = createRoleRunner({ ctx, anchor, models: hostCfg.models ?? {}, log: logInfo, usageTracker })
+      return await core.runDreaming({
+        memoriaDir,
+        coreDir: amsDir,
+        trigger,
+        host: 'dsh',
+        systemConfig: sys.config,
+        hostConfig: { ...hostCfg, memoria_path: memoriaDir },
+        now: new Date(),
+        onlySessions,
+        liveRunningIds,
+        hostOps: { runRole },
+        log: logInfo,
+      })
+    } catch (error) {
+      try {
+        core.writeFailureReport(memoriaDir, { trigger, host: 'dsh', now: new Date(), error, models: hostCfg.models ?? {} })
+      } catch {
+        // 报告写不出也不能掩盖原错误
+      }
+      throw error
+    } finally {
+      if (anchorHandle) {
+        const anchorId = anchorHandle.agent?.id ?? anchor?.id
+        try {
+          await anchorHandle.dispose()
+        } catch (error) {
+          logInfo(`AMS：释放临时 Dreaming 锚点会话失败：${error?.message ?? error}`)
+        }
+        try {
+          onAnchorDisposed?.(anchorId)
+        } catch {
+          // 清理空原文失败不影响结果
+        }
+      }
+    }
+  }
+
+  const tool = {
+    name: 'dreaming',
+    host: 'independent',
+    description: '发起 AMS 记忆整理（Dreaming）。用户说「整理一下记忆」时调用。默认不传参数：处理截至此刻已结束且尚未被 Dreaming 整理过的所有会话（约 20 份一批，每份一个 analyzer，全部完成后 organizer 整理一次）；没有就返回没有待整理的新会话，不做全库体检。只有用户在本次明确点名了会话号或原文文件名时才传 sessions。每晚自动整理由插件自己安排，不要用 schedule 工具另建。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：只整理点名的会话号或原文文件名（用户明确点名时才填）',
+        },
+      },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
+    },
+    async execute(args, exec) {
+      if (busy) return '上一轮 Dreaming 还在运行中，请稍后再试。'
+      let sys
+      try {
+        sys = core.loadSystemConfig(amsDir)
+      } catch (error) {
+        logError(`AMS：读取共享系统配置失败：${error?.message ?? error}`)
+        return `❌ AMS 读取共享系统配置失败：${error?.message ?? error}`
+      }
+      if (sys.config.dreaming_host !== 'dsh') {
+        return `当前主理宿主是 ${sys.config.dreaming_host}，不在 DSH；请到那边发起记忆整理。`
+      }
+      busy = true
+      try {
+        const only = Array.isArray(args?.sessions) ? args.sessions.map((s) => String(s).trim()).filter(Boolean) : null
+        const summary = await runDreamingNow({ trigger: 'manual', onlySessions: only && only.length > 0 ? only : null, preferredAgent: exec?.agent ?? null })
+        if (summary.result === '失败' || summary.result === '部分失败') logError(`AMS Dreaming ${summary.result}：${summary.error ?? summary.notes ?? ''}`)
+        return formatDreamingSummary(summary)
+      } catch (error) {
+        logError(`AMS Dreaming 手动运行失败：${error?.message ?? error}`)
+        return `❌ AMS Dreaming 运行失败：${error?.message ?? error}。请告诉用户；详情见 Dreaming/reports/ 最新报告。`
+      } finally {
+        busy = false
+      }
+    },
+  }
+
+  return { tool, runDreamingNow, isBusy: () => busy }
+}
+
+export function apply(ctx) {
+  const amsDir = resolveAmsDir()
+  const dshHome = resolveDshHome()
+  const hostConfigFile = join(dshHome, 'ams', 'config.json')
+  const logInfo = (message) => {
+    try {
+      ctx.logger?.info?.(String(message))
+    } catch {
+      // ignore
+    }
+  }
+  const logWarn = (message) => {
+    try {
+      ctx.logger?.warn?.(String(message))
+    } catch {
+      // ignore
+    }
+  }
+  const logError = (message) => {
+    try {
+      ctx.logger?.error?.(String(message))
+    } catch {
+      // ignore
+    }
+  }
+
+  const core = loadCore(amsDir)
+  // 加载时严格读核心规则：缺失、为空或不可读直接抛错，让插件激活失败并标红。
+  let rulesCache = ''
+  {
+    const file = join(amsDir, 'rules', 'usage.md')
+    let text
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch {
+      throw new Error(`AMS 核心规则缺失或不可读：${file}（请确认已把 core/ 装到 ${amsDir}）`)
+    }
+    if (!text.trim()) throw new Error(`AMS 核心规则为空：${file}`)
+    rulesCache = text
+  }
+  const rulesText = () => {
+    try {
+      const text = readFileSync(join(amsDir, 'rules', 'usage.md'), 'utf8')
+      if (text.trim()) rulesCache = text
+    } catch {
+      // 运行中读失败保留上一份能用的规则
+    }
+    return rulesCache
+  }
+
+  const sysInfo = core.loadSystemConfig(amsDir)
+  for (const warning of sysInfo.warnings) logWarn(`AMS 共享系统配置：${warning}`)
+  let hostConfig
+  try {
+    hostConfig = core.loadHostConfig(hostConfigFile)
+  } catch (error) {
+    throw new Error(`AMS 宿主配置错误：${error?.message ?? error}`)
+  }
+  const memoriaDir = hostConfig.memoria_path
+  if (!existsSync(memoriaDir)) {
+    throw new Error(`AMS 记忆实例目录不存在：${memoriaDir}（请先按 README 把 memoria-template 复制到该位置，且不要覆盖已有目录）`)
+  }
+
+  const attachmentsFacade = {
+    imageHostPath: (ref) => ctx.get?.('attachments')?.imageHostPath?.(ref),
+    fileHostPath: (ref) => ctx.get?.('attachments')?.fileHostPath?.(ref),
+  }
+  const mirror = createMirror({
+    core,
+    memoriaDir,
+    labels: hostConfig.labels,
+    profile: process.env.DSH_PROFILE || 'desktop',
+    attachments: attachmentsFacade,
+    log: logWarn,
+  })
+  const usageTracker = createUsageTracker()
+
+  const sectionText = () => {
+    try {
+      return buildMemorySection({
+        coreDir: amsDir,
+        core,
+        memoriaDir,
+        rulesTemplate: rulesText(),
+        hostNote: buildHostNote(memoriaDir),
+      })
+    } catch (error) {
+      const message = `AMS 记忆注入失败：${error?.message ?? error}`
+      logError(message)
+      return `> ⚠️ ${message}。本次没有加载记忆规则或索引；请立即向用户报告此错误。`
+    }
+  }
+
+  const mounted = new Map()
+  const attach = (agent) => {
+    if (!agent || mounted.has(agent.id)) return
+    const prompt = agent.ctx?.systemPrompt
+    if (!prompt || typeof prompt.section !== 'function') return
+    const dispose = agent.ctx.effect(
+      () => prompt.section({ name: SECTION_NAME, order: SECTION_ORDER, text: () => sectionText(), interpolate: false }),
+      'ams.memory-section()',
+    )
+    mounted.set(agent.id, dispose)
+  }
+
+  const offAgentCreated = ctx.on('agent/created', ({ agent }) => {
+    try {
+      attach(agent)
+      mirror.attachAgent(agent)
+    } catch (error) {
+      logWarn(`AMS：挂接新会话失败：${error?.message ?? error}`)
+    }
+  })
+  const offAgentDisposed = ctx.on('agent/disposed', ({ agent }) => {
+    const dispose = mounted.get(agent?.id)
+    if (dispose) {
+      dispose()
+      mounted.delete(agent.id)
+    }
+  })
+  const offSessionCreated = ctx.on('session/created', (session) => {
+    try {
+      mirror.ensureSession(session)
+    } catch (error) {
+      logWarn(`AMS：建立会话原文失败：${error?.message ?? error}`)
+    }
+  })
+  const offSessionEvent = ctx.on('session/event', (session, event) => {
+    try {
+      mirror.onSessionEvent(session, event)
+    } catch (error) {
+      logWarn(`AMS：写入会话原文失败：${error?.message ?? error}`)
+    }
+    try {
+      usageTracker.onEvent(session, event)
+    } catch {
+      // 用量统计失败不拖垮原文镜像
+    }
+  })
+
+  // 热重载不会给已存在的会话发 agent/created，补挂一次。
+  try {
+    for (const agent of ctx.get?.('agents')?.list?.() ?? []) {
+      attach(agent)
+      mirror.attachAgent(agent)
+    }
+    for (const session of ctx.get?.('sessions')?.list?.() ?? []) {
+      mirror.ensureSession(session)
+    }
+  } catch (error) {
+    logWarn(`AMS：补挂已存在会话失败：${String(error?.message ?? error)}`)
+  }
+
+  // Dreaming 发起（手动工具 + 每晚定时）。
+  const dreaming = createDreamingTool({
+    ctx, core, amsDir, hostConfigFile, memoriaDir, logInfo, logError, usageTracker,
+    onAnchorDisposed: (anchorId) => mirror.removeIfEmpty(anchorId),
+  })
+  ctx.effect(() => ctx.tools.register(dreaming.tool))
+
+  // AMS 设置页的宿主接口（只在有 Web 服务的组合里挂；无 Web 时插件照常工作）。
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], (hostCtx) => {
+      hostCtx.effect(() => registerAmsRoutes(hostCtx.webServer, { core, amsDir, hostConfigFile, memoriaDir, logError }))
+    })
+  }
+
+  let nightlyBusy = false
+  async function nightTick() {
+    if (nightlyBusy || dreaming.isBusy()) return
+    let sys
+    try {
+      sys = core.loadSystemConfig(amsDir)
+    } catch (error) {
+      logError(`AMS 定时检查读取配置失败：${error?.message ?? error}`)
+      return
+    }
+    if (sys.config.dreaming_host !== 'dsh') return
+    let stateInfo
+    try {
+      stateInfo = core.readState(memoriaDir)
+    } catch (error) {
+      logError(`AMS 定时检查读取状态失败：${error?.message ?? error}`)
+      return
+    }
+    const now = new Date()
+    if (!core.isNightlyDue(now, sys.config.nightly_time, stateInfo.state.last_nightly_date)) return
+    nightlyBusy = true
+    try {
+      stateInfo.state.last_nightly_date = core.localDateOf(now)
+      core.writeState(memoriaDir, stateInfo.state)
+      const summary = await dreaming.runDreamingNow({ trigger: 'nightly', onlySessions: null, preferredAgent: null })
+      if (summary.result === '失败' || summary.result === '部分失败') logError(`AMS 每晚 Dreaming ${summary.result}：${summary.error ?? summary.notes ?? ''}`)
+      else if (summary.result === '成功') logInfo(`AMS 每晚 Dreaming 成功：${summary.reportFile ?? ''}`)
+    } catch (error) {
+      logError(`AMS 每晚 Dreaming 运行失败：${error?.message ?? error}`)
+    } finally {
+      nightlyBusy = false
+    }
+  }
+  const timer = setInterval(() => {
+    void nightTick()
+  }, 30_000)
+  timer.unref?.()
+  const bootTimer = setTimeout(() => {
+    void nightTick()
+  }, 5_000)
+  bootTimer.unref?.()
+
+  return () => {
+    clearInterval(timer)
+    clearTimeout(bootTimer)
+    offAgentCreated()
+    offAgentDisposed()
+    offSessionCreated()
+    offSessionEvent()
+    for (const dispose of mounted.values()) dispose()
+    mounted.clear()
+  }
+}

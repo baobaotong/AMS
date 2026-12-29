@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "AMS 记忆系统",
+    "description": "AMS 记忆系统：自动保存会话原文、注入记忆索引、在后台用 Dreaming 整理经验与知识",
+    "detail": "docs/DETAIL.md"
+  }
+}

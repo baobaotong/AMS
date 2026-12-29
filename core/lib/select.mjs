@@ -1,0 +1,101 @@
+// AMS 共享核心：Dreaming 选材（从 Raw materials/会话原文 读身份卡与状态）。
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { basename, join } from 'node:path'
+
+export function parseIdentityCard(text) {
+  const card = {}
+  const match = /##\s*身份卡\s*\r?\n([\s\S]*?)(?:\r?\n##\s*记录|$)/.exec(text)
+  if (!match) return card
+  for (const line of match[1].split(/\r?\n/)) {
+    const m = /^-\s*([^：:\r\n]+)[：:]\s*(.*)$/.exec(line.trim())
+    if (m) card[m[1].trim()] = m[2].trim()
+  }
+  return card
+}
+
+export function rawSessionsDir(memoriaDir) {
+  return join(memoriaDir, 'Raw materials', '会话原文')
+}
+
+export function scanRawSessions(memoriaDir) {
+  const dir = rawSessionsDir(memoriaDir)
+  if (!existsSync(dir)) return []
+  const out = []
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.md') || name.startsWith('.')) continue
+    const file = join(dir, name)
+    let text
+    let stat
+    try {
+      stat = statSync(file)
+      if (!stat.isFile()) continue
+      text = readFileSync(file, 'utf8')
+    } catch {
+      continue
+    }
+    const card = parseIdentityCard(text)
+    const recordAt = text.indexOf('## 记录')
+    const body = recordAt >= 0 ? text.slice(recordAt) : ''
+    const hasRecords = /<!--\s*ams:seq=\d+/.test(body)
+    out.push({
+      file,
+      name,
+      sessionId: card['会话号'] || basename(name, '.md'),
+      parentId: card['父会话号'] || '',
+      startTime: card['开始时间'] || '',
+      origin: card['来源入口'] || '',
+      model: card['实际模型'] || '',
+      bytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      hasRecords,
+    })
+  }
+  return out
+}
+
+// 默认选材：主会话（父会话号为空）且有记录、尚未整理过；仍在跑的跳过。失败的排在新会话前面（次夜同批重试）。
+// onlySessions 为用户点名：按会话号或文件名匹配，不受状态/父子关系限制。
+export function selectPending({ memoriaDir, state, liveRunningIds = new Set(), onlySessions = null }) {
+  const raws = scanRawSessions(memoriaDir)
+  if (Array.isArray(onlySessions) && onlySessions.length > 0) {
+    const byId = new Map(raws.map((r) => [r.sessionId, r]))
+    const byName = new Map(raws.map((r) => [r.name, r]))
+    const selected = []
+    const missing = []
+    const seen = new Set()
+    for (const rawWanted of onlySessions) {
+      const wanted = String(rawWanted ?? '').trim()
+      if (!wanted) continue
+      const name = wanted.endsWith('.md') ? wanted : `${wanted}.md`
+      const rec = byId.get(wanted) ?? byName.get(name) ?? raws.find((r) => r.name.replace(/\.md$/, '') === wanted)
+      if (!rec) {
+        missing.push(wanted)
+        continue
+      }
+      if (seen.has(rec.file)) continue
+      seen.add(rec.file)
+      selected.push(rec)
+    }
+    return { selected, skippedRunning: [], missing }
+  }
+  const pending = []
+  const skippedRunning = []
+  for (const rec of raws) {
+    if (!rec.hasRecords) continue
+    if (rec.parentId) continue // 子代理/分叉会话不进 Dreaming 选材，原文仍保留用于追溯调用树
+    const entry = state.sessions[rec.sessionId]
+    // 已整理过且原文没再变长 → 跳过；同一会话后来续写了新内容（字节数变了）→ 当新会话重新纳入。
+    if (entry?.status === 'organized' && entry.organized_bytes === rec.bytes) continue
+    if (liveRunningIds?.has(rec.sessionId)) {
+      skippedRunning.push(rec)
+      continue
+    }
+    pending.push({ rec, failed: entry?.status === 'failed' })
+  }
+  pending.sort((a, b) => {
+    const failedOrder = Number(b.failed) - Number(a.failed)
+    if (failedOrder !== 0) return failedOrder
+    return String(a.rec.startTime).localeCompare(String(b.rec.startTime)) || a.rec.name.localeCompare(b.rec.name)
+  })
+  return { selected: pending.map((p) => p.rec), skippedRunning: skippedRunning.map((r) => r.name), missing: [] }
+}

@@ -1,0 +1,458 @@
+// AMS 共享核心：Dreaming 的确定性总指挥（lead）。
+// lead 不读会话记录、不改记忆：选材 → 分批（约 20 份/批）→ 预算闸 → git 备份 →
+// 每份记录并行派一个 analyzer 子代理 → 全部返回后派一个 organizer 子代理 → 机械检查 → 状态落盘 → 报告。
+// 真正调模型、起子代理由宿主适配器通过 hostOps.runRole 提供；本文件不绑定任何宿主或模型。
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { atomicWriteFile, cleanupStaleTemps, ensureDir, readTextIfExists } from './fsutil.mjs'
+import { memoryFile, readMemory } from './memo.mjs'
+import { readState, writeState, setSessionStatus } from './state.mjs'
+import { selectPending } from './select.mjs'
+import { estimateRun, actualCost, modelLabel } from './cost.mjs'
+import { gitBackup } from './git.mjs'
+import { lintWiki } from './wiki.mjs'
+import { writeReport, modelLabels } from './report.mjs'
+
+export const BATCH_SIZE = 20
+
+export function fillTemplate(template, vars) {
+  let out = template
+  for (const [key, value] of Object.entries(vars)) out = out.replaceAll(`{{${key}}}`, String(value))
+  return out
+}
+
+export function outputText(output) {
+  if (typeof output === 'string') return output
+  if (Array.isArray(output)) {
+    return output
+      .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('\n')
+  }
+  return ''
+}
+
+// organizer 约定最终只返回单行 JSON：{"index_entries": n, "changes": [...]}
+export function parseOrganizerJson(output) {
+  const text = outputText(output).trim()
+  if (!text) return null
+  const candidates = [text]
+  for (const line of text.split(/\r?\n/).reverse()) {
+    const trimmed = line.trim()
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      candidates.push(trimmed)
+      break
+    }
+  }
+  const first = text.indexOf('{')
+  const last = text.lastIndexOf('}')
+  if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1))
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate)
+      if (parsed && typeof parsed === 'object' && Number.isFinite(parsed.index_entries) && Array.isArray(parsed.changes)) return parsed
+    } catch {
+      // 试下一个候选
+    }
+  }
+  return null
+}
+
+function memorySummary(memoriaDir) {
+  const m = readMemory(memoriaDir)
+  return { lines: m.lines, bytes: m.bytes, ok: m.ok, status: m.status }
+}
+
+function addUsage(usageByModel, result, role, models) {
+  const label = result?.model || modelLabel(models?.[role], role)
+  const prev = usageByModel[label] ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 }
+  for (const key of Object.keys(prev)) prev[key] += Number(result?.usage?.[key] ?? 0) || 0
+  usageByModel[label] = prev
+}
+
+function cleanError(error, max = 300) {
+  return String(error?.message ?? error ?? '未知错误').replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+export function writeFailureReport(memoriaDir, { trigger, host, now, error, models = {}, total = 0, failures = [] }) {
+  try {
+    const m = memorySummary(memoriaDir)
+    let indexEntries = 0
+    try {
+      indexEntries = lintWiki(memoriaDir).entries
+    } catch {
+      // 报告里的计数失败不掩盖原错误
+    }
+    const { file } = writeReport(memoriaDir, {
+      trigger,
+      host,
+      result: '失败',
+      total,
+      success: 0,
+      failed: failures.length || total,
+      failures: failures.length ? failures : [{ file: '（整轮）', reason: cleanError(error), retry: true }],
+      organizerDone: false,
+      indexEntries,
+      memoryBefore: m,
+      memoryAfter: m,
+      slimmed: false,
+      changes: [],
+      estimatedCost: 0,
+      actualCost: 0,
+      usageByModel: {},
+      models: modelLabels(models),
+      notes: `本轮失败：${cleanError(error)}。${failures.length || total ? '待整理会话保持待重试，次夜同批重试。' : ''}`,
+    }, now)
+    return { file }
+  } catch {
+    return null
+  }
+}
+
+export async function runDreaming(options) {
+  const {
+    memoriaDir,
+    coreDir,
+    trigger = 'manual',
+    host = 'dsh',
+    systemConfig = {},
+    hostConfig = {},
+    now = new Date(),
+    onlySessions = null,
+    liveRunningIds = new Set(),
+    hostOps,
+    log = () => {},
+  } = options ?? {}
+  if (!memoriaDir) throw new Error('runDreaming 缺少 memoriaDir')
+  if (!coreDir) throw new Error('runDreaming 缺少 coreDir')
+  if (!hostOps || typeof hostOps.runRole !== 'function') throw new Error('runDreaming 缺少 hostOps.runRole')
+
+  ensureDir(memoriaDir)
+  cleanupStaleTemps(memoriaDir)
+  const models = hostConfig.models ?? {}
+  const cap = Number(systemConfig.budget_cap_cny ?? 40)
+  let stateInfo
+  try {
+    stateInfo = readState(memoriaDir)
+  } catch (error) {
+    writeFailureReport(memoriaDir, { trigger, host, now, error, models })
+    return { result: '失败', error: cleanError(error), reportFile: null }
+  }
+  const { state, dirty } = stateInfo
+  if (dirty) writeState(memoriaDir, state)
+
+  const selection = selectPending({ memoriaDir, state, liveRunningIds, onlySessions })
+  if (selection.missing.length > 0) {
+    return { result: '无效点名', error: `找不到这些会话：${selection.missing.join('、')}` }
+  }
+  const selected = selection.selected
+  if (selected.length === 0) {
+    return {
+      result: 'no_pending',
+      noPending: true,
+      message: selection.skippedRunning.length > 0
+        ? '没有待整理的新会话（仍在运行中的会话已跳过，结束后下一次会自动纳入）。'
+        : '没有待整理的新会话。',
+      skippedRunning: selection.skippedRunning,
+    }
+  }
+
+  const records = selected.map((rec) => ({ ...rec, bytes: rec.bytes }))
+  const memoryBefore = memorySummary(memoriaDir)
+  let lintBefore = { entries: 0 }
+  try {
+    lintBefore = lintWiki(memoriaDir)
+  } catch {
+    // 无 wiki 时不挡
+  }
+  const estimate = estimateRun({ records, models, batchSize: BATCH_SIZE })
+
+  // 预算闸：运行前预估超出封顶就不运行。
+  if (estimate.total > cap) {
+    const failures = records.map((rec) => ({ file: rec.name, reason: `预算闸挡下，未运行（预估 ${estimate.total.toFixed(4)} 元 > 封顶 ${cap} 元）` }))
+    const report = writeReport(memoriaDir, {
+      trigger,
+      host,
+      result: '失败',
+      total: records.length,
+      success: 0,
+      failed: records.length,
+      failures,
+      organizerDone: false,
+      indexEntries: lintBefore.entries ?? 0,
+      memoryBefore,
+      memoryAfter: memoryBefore,
+      slimmed: false,
+      changes: [],
+      estimatedCost: estimate.total,
+      actualCost: 0,
+      usageByModel: {},
+      models: modelLabels(models),
+      notes: `预算闸挡下：整轮预估 ${estimate.total.toFixed(4)} 元超过封顶 ${cap} 元，本轮未运行；${records.length} 份会话留待下次。`,
+    }, now)
+    return { result: '失败', budgetBlocked: true, reportFile: report.file, total: records.length, success: 0, failed: records.length, failures, message: `预算闸挡下：预估 ${estimate.total.toFixed(4)} 元 > 封顶 ${cap} 元，本轮未运行。` }
+  }
+
+  let analyzerTemplate
+  let organizerTemplate
+  try {
+    analyzerTemplate = readFileSync(join(coreDir, 'prompts', 'analyzer.md'), 'utf8')
+    organizerTemplate = readFileSync(join(coreDir, 'prompts', 'organizer.md'), 'utf8')
+    if (!analyzerTemplate.trim() || !organizerTemplate.trim()) throw new Error('提示词模板为空')
+  } catch (error) {
+    const report = writeReport(memoriaDir, {
+      trigger,
+      host,
+      result: '失败',
+      total: records.length,
+      success: 0,
+      failed: records.length,
+      failures: records.map((rec) => ({ file: rec.name, reason: `读取角色提示词失败：${cleanError(error)}` })),
+      organizerDone: false,
+      indexEntries: lintBefore.entries ?? 0,
+      memoryBefore,
+      memoryAfter: memoryBefore,
+      slimmed: false,
+      changes: [],
+      estimatedCost: estimate.total,
+      actualCost: 0,
+      usageByModel: {},
+      models: modelLabels(models),
+      notes: `核心提示词缺失或为空，本轮未运行：${cleanError(error)}`,
+    }, now)
+    return { result: '失败', error: `读取角色提示词失败：${cleanError(error)}`, reportFile: report.file }
+  }
+
+  // 每次运行前本地 git 提交（跑前干净状态）；失败则本轮不运行并大声报。
+  let gitInfo
+  try {
+    gitInfo = gitBackup(memoriaDir, { now })
+  } catch (error) {
+    const reason = `运行前本地 git 备份失败：${cleanError(error)}`
+    const report = writeReport(memoriaDir, {
+      trigger,
+      host,
+      result: '失败',
+      total: records.length,
+      success: 0,
+      failed: records.length,
+      failures: records.map((rec) => ({ file: rec.name, reason })),
+      organizerDone: false,
+      indexEntries: lintBefore.entries ?? 0,
+      memoryBefore,
+      memoryAfter: memoryBefore,
+      slimmed: false,
+      changes: [],
+      estimatedCost: estimate.total,
+      actualCost: 0,
+      usageByModel: {},
+      models: modelLabels(models),
+      notes: `${reason}；本轮未运行，会话保持待整理。`,
+    }, now)
+    return { result: '失败', error: reason, reportFile: report.file, failures: records.map((rec) => ({ file: rec.name, reason })) }
+  }
+
+  const usageByModel = {}
+  let success = 0
+  const failures = []
+  let organizerDone = true
+  let budgetStoppedAt = null
+  const changes = []
+  let indexEntries = lintBefore.entries ?? 0
+  let rows = 0
+  let bytes = 0
+  let slimmed = false
+  let spent = 0
+
+  async function callRole(role, prompt, meta) {
+    let result
+    try {
+      result = await hostOps.runRole(role, prompt, meta)
+    } catch (error) {
+      result = { ok: false, error: cleanError(error), output: '', usage: null }
+    }
+    if (!result || typeof result !== 'object') result = { ok: false, error: '子代理返回为空', output: '', usage: null }
+    addUsage(usageByModel, result, role, models)
+    log(`[AMS] ${role} #${meta?.index ?? meta?.batchIndex ?? ''} ${result.ok ? '完成' : `失败：${cleanError(result.error)}`}`)
+    return result
+  }
+
+  for (let bi = 0; bi < estimate.batches.length; bi++) {
+    const batch = records.slice(bi * BATCH_SIZE, (bi + 1) * BATCH_SIZE)
+    const batchEstimate = estimate.batches[bi].total
+    if (spent + batchEstimate > cap + 1e-9) {
+      budgetStoppedAt = bi
+      break
+    }
+    for (const rec of batch) setSessionStatus(state, rec.sessionId, 'running', { file: rec.name })
+    writeState(memoriaDir, state)
+
+    const analyzerResults = await Promise.all(batch.map((rec, idx) => callRole('analyzer', fillTemplate(analyzerTemplate, {
+      MEMORIA_PATH: memoriaDir,
+      RECORD_PATH: rec.file,
+      RECORD_FILE: rec.name,
+      RECORD_ID: rec.sessionId,
+      BATCH_INDEX: bi + 1,
+      RECORD_INDEX: idx + 1,
+    }), { sessionId: rec.sessionId, recordFile: rec.name, batchIndex: bi + 1, index: idx + 1 })))
+
+    const analyzed = batch.map((rec, idx) => {
+      const result = analyzerResults[idx] ?? { ok: false, error: 'analyzer 没有返回结果' }
+      const text = outputText(result.output).trim()
+      const ok = result.ok === true && text.length > 0
+      return { rec, ok, summary: ok ? text : '', error: ok ? '' : (cleanError(result.error) || 'analyzer 没有返回 summary') }
+    })
+    const okCount = analyzed.filter((a) => a.ok).length
+
+    const beforeOrganizerRaw = readTextIfExists(memoryFile(memoriaDir))
+    const beforeBatchMemory = memorySummary(memoriaDir)
+    const organizerPrompt = fillTemplate(organizerTemplate, {
+      MEMORIA_PATH: memoriaDir,
+      BATCH_INDEX: bi + 1,
+      BATCH_COUNT: estimate.batches.length,
+      RECORD_COUNT: batch.length,
+      SUCCESS_COUNT: okCount,
+      ANALYZED_FILES: analyzed.filter((a) => a.ok).map((a) => a.rec.name).join('、') || '（本批没有成功的 analyzer）',
+    })
+    const organizerResult = await callRole('organizer', organizerPrompt, { batchIndex: bi + 1, index: 'organizer' })
+    const parsed = organizerResult.ok ? parseOrganizerJson(organizerResult.output) : null
+
+    let organizerError = null
+    if (!organizerResult.ok) organizerError = `organizer 失败：${cleanError(organizerResult.error)}`
+    else if (!parsed) organizerError = 'organizer 没有返回合法的单行 JSON（index_entries、changes）'
+
+    const afterMemory = readMemory(memoriaDir)
+    let lintAfter = null
+    try {
+      lintAfter = lintWiki(memoriaDir)
+    } catch (error) {
+      organizerError = organizerError ?? `Memory wiki 机械检查出错：${cleanError(error)}`
+    }
+    if (!organizerError) {
+      if (!afterMemory.ok) {
+        organizerError = `MEMORY.md 校验未过（${afterMemory.status}）：${afterMemory.message}`
+      } else if (!lintAfter || !lintAfter.ok) {
+        organizerError = `Memory wiki 机械检查未过：${(lintAfter?.problems ?? ['未知原因']).slice(0, 4).join('；')}`
+      }
+    }
+
+    if (organizerError) {
+      organizerDone = false
+      // 瘦身或写入校验没过：恢复上一版能用的 MEMORY.md，不写半截、不注入坏索引。
+      if (beforeOrganizerRaw !== null) {
+        try {
+          atomicWriteFile(memoryFile(memoriaDir), beforeOrganizerRaw)
+        } catch (error) {
+          organizerError += `；恢复上一版 MEMORY.md 失败：${cleanError(error)}`
+        }
+      }
+      for (const a of analyzed) {
+        const reason = a.ok ? organizerError : `analyzer 失败：${a.error}；organizer：${organizerError}`
+        const prevAttempts = Number(state.sessions[a.rec.sessionId]?.attempts ?? 0)
+        setSessionStatus(state, a.rec.sessionId, 'failed', { file: a.rec.name, attempts: prevAttempts + 1, last_error: reason })
+        failures.push({ file: a.rec.name, reason })
+      }
+    } else {
+      indexEntries = lintAfter.entries
+      if (beforeBatchMemory.lines > afterMemory.lines || beforeBatchMemory.bytes > afterMemory.bytes) slimmed = true
+      if (Array.isArray(parsed.changes)) changes.push(...parsed.changes.map((c) => String(c)))
+      for (const a of analyzed) {
+        const prevAttempts = Number(state.sessions[a.rec.sessionId]?.attempts ?? 0)
+        if (a.ok) {
+          success += 1
+          setSessionStatus(state, a.rec.sessionId, 'organized', { file: a.rec.name, attempts: prevAttempts + 1, organized_bytes: a.rec.bytes, last_error: undefined })
+          delete state.sessions[a.rec.sessionId].last_error
+        } else {
+          const reason = `analyzer 失败：${a.error}`
+          setSessionStatus(state, a.rec.sessionId, 'failed', { file: a.rec.name, attempts: prevAttempts + 1, last_error: reason })
+          failures.push({ file: a.rec.name, reason })
+        }
+      }
+    }
+    writeState(memoriaDir, state)
+    spent = actualCost(usageByModel, models)
+    rows = afterMemory.ok ? afterMemory.lines : (lintAfter ? memorySummary(memoriaDir).lines : 0)
+    bytes = afterMemory.ok ? afterMemory.bytes : memorySummary(memoriaDir).bytes
+  }
+
+  // 因预算中途停下的剩余会话：保持待整理状态，本轮算未成功。
+  if (budgetStoppedAt !== null) {
+    organizerDone = false
+    for (const rec of records.slice(budgetStoppedAt * BATCH_SIZE)) {
+      failures.push({ file: rec.name, reason: `预算闸挡下未运行（已花约 ${spent.toFixed(4)} 元，封顶 ${cap} 元）` })
+    }
+  }
+
+  const finalMemory = memorySummary(memoriaDir)
+  const finalLint = lintWiki(memoriaDir)
+  indexEntries = finalLint.ok || budgetStoppedAt === null ? (finalLint.entries ?? indexEntries) : indexEntries
+  rows = finalMemory.lines
+  bytes = finalMemory.bytes
+  if (finalMemory.lines < memoryBefore.lines || finalMemory.bytes < memoryBefore.bytes) slimmed = true
+  const actual = actualCost(usageByModel, models)
+  const successCount = success
+  const failedCount = failures.length
+  const result = successCount === records.length && failedCount === 0 && organizerDone ? '成功' : (successCount === 0 ? '失败' : '部分失败')
+
+  const noteParts = []
+  if (failedCount > 0) noteParts.push(`${failedCount} 份未成功，次夜同批重试。`)
+  if (budgetStoppedAt !== null) noteParts.push(`预算闸中途挡下：已花约 ${spent.toFixed(4)} 元，余下批次未运行。`)
+  if ((selection.skippedRunning ?? []).length > 0) noteParts.push(`另有 ${selection.skippedRunning.length} 个仍在运行的会话已跳过，结束后下一次自动纳入。`)
+  if (noteParts.length === 0) noteParts.push('无待办。')
+  const report = writeReport(memoriaDir, {
+    trigger,
+    host,
+    result,
+    total: records.length,
+    success: successCount,
+    failed: failedCount,
+    failures,
+    organizerDone,
+    indexEntries,
+    memoryBefore,
+    memoryAfter: { lines: rows, bytes },
+    slimmed,
+    changes,
+    estimatedCost: estimate.total,
+    actualCost: actual,
+    usageByModel,
+    models: modelLabels(models),
+    notes: noteParts.join(' '),
+  }, now)
+
+  return {
+    result,
+    reportFile: report.file,
+    total: records.length,
+    success: successCount,
+    failed: failedCount,
+    failures,
+    organizerDone,
+    indexEntries,
+    memory: { lines: rows, bytes, slimmed },
+    changes,
+    estimatedCost: estimate.total,
+    actualCost: actual,
+    usageByModel,
+    git: gitInfo,
+    skippedRunning: selection.skippedRunning ?? [],
+    budgetBlocked: false,
+    notes: noteParts.join(' '),
+  }
+}
+
+// 每晚定时判断（只认当晚窗口，不做开机/唤醒补跑）：本地时间到了 nightly_time 后的 windowMinutes 内、今天还没跑过 → due。
+export function isNightlyDue(now, nightlyTime, lastNightlyDate, windowMinutes = 10) {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(nightlyTime ?? '').trim())
+  if (!m) return false
+  const target = Number(m[1]) * 60 + Number(m[2])
+  const current = now.getHours() * 60 + now.getMinutes()
+  const diff = current - target
+  if (diff < 0 || diff >= windowMinutes) return false
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  return lastNightlyDate !== today
+}
+
+export function localDateOf(now) {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}

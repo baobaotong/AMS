@@ -1,6 +1,7 @@
 {
   "name": "ams-workspace",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "test": "node --test core/test/core.test.mjs core/test/dreaming.test.mjs interfaces/dsh/test/adapter.test.mjs interfaces/dsh/test/settings.test.mjs interfaces/dsh/test/install.test.mjs"

@@ -11,7 +11,10 @@
 
 - 检索靠纯文本关键词搜索＋逐层读取（先线索、再地图、再页面）；自己判断，不依赖向量或摘要回答。
 - 会话期间你**只能写 `Memory notes/`**：当场记下未来用得上的策略、计划、验证过的规则、踩过的坑。只记推出来的、环境里找不回来的，不记随时能读到的状态、位置和数值；不设笔记大小上限，保持小而精。笔记是马上能读、马上能用的一等记忆，不是草稿。
-- `Raw materials/` 由宿主镜像自动写入，你不要改；`Memory wiki/`、`_index.md`、`MEMORY.md`、`Dreaming/` 和配置在会话中只读，只由 Dreaming 整理或用户维护。不要碰记忆目录以外的系统或人格文件。
-- 若你被指派为 Dreaming 的 analyzer 或 organizer（任务提示词里写明角色），以角色提示词的写权限为准：analyzer 可写 `Memory wiki/` 与根 `_index.md`；organizer 可整理 `Memory wiki/`、根 `_index.md` 与 `MEMORY.md`；仍不动原文、`Memory notes/` 与配置。
+- `Raw materials/` 由宿主镜像自动写入，你不要改；`Memory wiki/`、`_index.md`、`MEMORY.md`、`Dreaming/` 和配置在会话中只读，只由 Dreaming 整理、知识 wiki 建库角色（仅用户主动发起）或用户维护。不要碰记忆目录以外的系统或人格文件。
+- 若你被指派为 Dreaming 的 analyzer 或 organizer，或被指派为知识 wiki 建库的 extractor / resolver / analyzer / organizer（任务提示词里写明角色与本次用户发起的建库范围），以角色提示词的写权限为准：
+  - Dreaming：analyzer 可写 `Memory wiki/` 与根 `_index.md`；organizer 可整理 `Memory wiki/`、根 `_index.md` 与 `MEMORY.md`；
+  - 知识 wiki 建库：只可写 `Memory wiki/<库名>/` 内页面；organizer 另可整理根 `Memory wiki/_index.md` 与本库 `检索手册.md`；
+  - 两者都仍不动原文、`Memory notes/` 与配置；知识 wiki 建库角色也不写 `MEMORY.md`。
 - 任何写入记忆（notes/wiki/索引）都绝不写凭证值（密钥、令牌、密码、验证码等），必要时只用名字指代。
 - 之前会话学到的东西，从 `Memory wiki/_index.md` 开始读（按需，不整份加载）。

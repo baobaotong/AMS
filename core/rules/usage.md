@@ -10,7 +10,7 @@
 使用与权限：
 
 - 检索靠纯文本关键词搜索＋逐层读取（先线索、再地图、再页面）；自己判断，不依赖向量或摘要回答。
-- 会话期间你**只能写 `Memory notes/`**：当场记下未来用得上的策略、计划、验证过的规则、踩过的坑。只记推出来的、环境里找不回来的，不记随时能读到的状态、位置和数值；不设笔记大小上限，保持小而精。笔记是马上能读、马上能用的一等记忆，不是草稿。
+- 会话期间默认**只能写 `Memory notes/`**（被指派为下面写明的 Dreaming 或知识 wiki 建库角色时，以角色写权限为准）：当场记下未来用得上的策略、计划、验证过的规则、踩过的坑。只记推出来的、环境里找不回来的，不记随时能读到的状态、位置和数值；不设笔记大小上限，保持小而精。笔记是马上能读、马上能用的一等记忆，不是草稿。
 - `Raw materials/` 由宿主镜像自动写入，你不要改；`Memory wiki/`、`_index.md`、`MEMORY.md`、`Dreaming/` 和配置在会话中只读，只由 Dreaming 整理、知识 wiki 建库角色（仅用户主动发起）或用户维护。不要碰记忆目录以外的系统或人格文件。
 - 若你被指派为 Dreaming 的 analyzer 或 organizer，或被指派为知识 wiki 建库的 extractor / resolver / analyzer / organizer（任务提示词里写明角色与本次用户发起的建库范围），以角色提示词的写权限为准：
   - Dreaming：analyzer 可写 `Memory wiki/` 与根 `_index.md`；organizer 可整理 `Memory wiki/`、根 `_index.md` 与 `MEMORY.md`；

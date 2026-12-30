@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // AMS 共享核心的只读/确定性小命令行：不调模型、不联网。
 //   node ams.mjs lint-wiki [记忆目录]        机械检查 Memory wiki（frontmatter、_index.md、死链、存根）；通过退出码 0，失败 1
-//   node ams.mjs sweep-stubs [记忆目录]      清掉只剩一行 MOVED TO [[...]] 的退役存根（知识 wiki 收尾用）
+//   node ams.mjs sweep-stubs [记忆目录] [--scope 库名/子目录]  清掉只剩一行 MOVED TO [[...]] 的退役存根（知识 wiki 收尾用；--scope 限定只清该库）
 //   node ams.mjs trace <会话号> [--memoria 目录]   只读查看某场会话的原文（身份卡 + 全部记录）
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -12,7 +12,7 @@ function usage() {
   console.log([
     '用法：',
     '  node ams.mjs lint-wiki [记忆目录]',
-    '  node ams.mjs sweep-stubs [记忆目录]',
+    '  node ams.mjs sweep-stubs [记忆目录] [--scope 库名/子目录]',
     '  node ams.mjs trace <会话号> [--memoria 目录]',
     '记忆目录省略时用 %USERPROFILE%\\.agents\\memoria（~/.agents/memoria）。',
   ].join('\n'))
@@ -61,7 +61,15 @@ try {
     process.exit(1)
   }
   if (command === 'sweep-stubs') {
-    const removed = sweepStubs(memoriaDir)
+    const rest = [...parsed.rest]
+    let scope = ''
+    const at = rest.indexOf('--scope')
+    if (at >= 0) {
+      scope = String(rest[at + 1] ?? '').trim()
+      rest.splice(at, 2)
+      if (!scope) throw new Error('--scope 后面要跟 Memory wiki 下的库名或子目录')
+    }
+    const removed = sweepStubs(memoriaDir, { scope })
     console.log(removed.length === 0 ? '没有需要清理的退役存根。' : `已清掉 ${removed.length} 个存根：\n${removed.map((r) => `  - ${r}`).join('\n')}`)
     process.exit(0)
   }

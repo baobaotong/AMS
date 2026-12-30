@@ -94,13 +94,16 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
   let busy = false
 
   async function runDreamingNow({ trigger, onlySessions = null, preferredAgent = null }) {
-    const sys = core.loadSystemConfig(amsDir)
-    if (sys.config.dreaming_host !== 'dsh') {
-      return { result: '非主理宿主', message: `当前主理宿主是 ${sys.config.dreaming_host}，不在 DSH；请到那边发起记忆整理。` }
-    }
-    const hostCfg = core.loadHostConfig(hostConfigFile)
+    if (busy) return { result: '失败', error: '上一轮 Dreaming 还在运行中，请稍后再试。' }
+    busy = true
     let anchorHandle = null
+    let hostCfg = {}
     try {
+      const sys = core.loadSystemConfig(amsDir)
+      if (sys.config.dreaming_host !== 'dsh') {
+        return { result: '非主理宿主', message: `当前主理宿主是 ${sys.config.dreaming_host}，不在 DSH；请到那边发起记忆整理。` }
+      }
+      hostCfg = core.loadHostConfig(hostConfigFile)
       const agentsSvc = ctx.get?.('agents')
       // DSH 的子代理必须挂在已有运行时归属的 live Agent 下（ctx.agents.create 的临时 Agent 作父会报
       // "agent has no active runtime owner"）。手动用发起会话；每晚定时挑一个空闲主会话，没有就挑任一主会话，
@@ -153,6 +156,7 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
           // 清理空原文失败不影响结果
         }
       }
+      busy = false
     }
   }
 
@@ -186,7 +190,6 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
       if (sys.config.dreaming_host !== 'dsh') {
         return `当前主理宿主是 ${sys.config.dreaming_host}，不在 DSH；请到那边发起记忆整理。`
       }
-      busy = true
       try {
         const only = Array.isArray(args?.sessions) ? args.sessions.map((s) => String(s).trim()).filter(Boolean) : null
         const summary = await runDreamingNow({ trigger: 'manual', onlySessions: only && only.length > 0 ? only : null, preferredAgent: exec?.agent ?? null })
@@ -195,8 +198,6 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
       } catch (error) {
         logError(`AMS Dreaming 手动运行失败：${error?.message ?? error}`)
         return `❌ AMS Dreaming 运行失败：${error?.message ?? error}。请告诉用户；详情见 Dreaming/reports/ 最新报告。`
-      } finally {
-        busy = false
       }
     },
   }
@@ -284,13 +285,20 @@ export function apply(ctx) {
 
   const sectionText = () => {
     try {
-      return buildMemorySection({
+      const section = buildMemorySection({
         coreDir: amsDir,
         core,
         memoriaDir,
         rulesTemplate: rulesText(),
         hostNote: buildHostNote(memoriaDir),
       })
+      try {
+        const mem = core.readMemory(memoriaDir)
+        if (!mem.ok) logError(`AMS：${mem.message}`)
+      } catch (error) {
+        logError(`AMS：检查 MEMORY.md 状态失败：${error?.message ?? error}`)
+      }
+      return section
     } catch (error) {
       const message = `AMS 记忆注入失败：${error?.message ?? error}`
       logError(message)

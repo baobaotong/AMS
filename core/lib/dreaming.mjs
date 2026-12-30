@@ -10,7 +10,7 @@ import { readState, writeState, setSessionStatus } from './state.mjs'
 import { selectPending } from './select.mjs'
 import { estimateRun, actualCost, modelLabel } from './cost.mjs'
 import { gitBackup } from './git.mjs'
-import { lintWiki } from './wiki.mjs'
+import { lintNotes, lintWiki } from './wiki.mjs'
 import { writeReport, modelLabels } from './report.mjs'
 
 export const BATCH_SIZE = 20
@@ -411,11 +411,19 @@ export async function runDreaming(options) {
     } catch (error) {
       organizerError = organizerError ?? `Memory wiki 机械检查出错：${cleanError(error)}`
     }
+    let notesLintAfter = null
+    try {
+      notesLintAfter = lintNotes(memoriaDir)
+    } catch (error) {
+      organizerError = organizerError ?? `Memory notes 机械检查出错：${cleanError(error)}`
+    }
     if (!organizerError) {
       if (!afterMemory.ok) {
         organizerError = `MEMORY.md 校验未过（${afterMemory.status}）：${afterMemory.message}`
       } else if (!lintAfter || !lintAfter.ok) {
         organizerError = `Memory wiki 机械检查未过：${(lintAfter?.problems ?? ['未知原因']).slice(0, 4).join('；')}`
+      } else if (!notesLintAfter || !notesLintAfter.ok) {
+        organizerError = `Memory notes 机械检查未过：${(notesLintAfter?.problems ?? ['未知原因']).slice(0, 4).join('；')}`
       }
     }
 

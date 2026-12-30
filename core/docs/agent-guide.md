@@ -48,7 +48,7 @@
 | `lib/wiki.mjs` | `parseFrontmatter`、`isStubText`（整份内容一行 `MOVED TO [[slug]]`）、`linkTargets`、`listWikiPages`（跳过 `_index.md`、`检索手册.md`、`schema.md`、隐藏文件）、`lintWiki`、`sweepStubs` | 核心/CLI |
 | `lib/report.mjs` | `renderReport`、`writeReport`：`Dreaming/reports/YYYY-MM-DD_HHmm-<manual\|nightly>[-N].md`，撞名 `-2`、`-3`…；固定字段见 §4 | 核心/适配器 |
 | `lib/dreaming.mjs` | `runDreaming(options)`：确定性 lead 的完整编排（见 §4）；`isNightlyDue(now, nightlyTime, lastDate, windowMinutes=10)`；`localDateOf`；`parseOrganizerJson` | 核心/适配器 |
-| `bin/ams.mjs` | CLI：`lint-wiki [记忆目录]`、`sweep-stubs [记忆目录]`、`trace <会话号> [--memoria 目录]` | 人/搭档/维护 |
+| `bin/ams.mjs` | CLI：`lint-wiki [记忆目录]`、`sweep-stubs [记忆目录] [--scope 库名/子目录]`、`trace <会话号> [--memoria 目录]` | 人/搭档/维护 |
 | `config.json` | 本机共享配置；**唯一写入窗口是主理宿主（DSH）的 AMS 设置页或用户手改**；升级不覆盖 | 核心/各宿主只读 |
 | `config.example.json` | 示例，不含本机信息 | 参考 |
 | `docs/落实对照表.md` | 设计要求 → 落点 → 落实测试 → 实证的逐项对照表；`core/test/conformance.test.mjs` 校验其引用仍然存在 | 维护者改设计/实现/测试前读并同步 |
@@ -123,7 +123,7 @@
 - 不是 Dreaming、不是确定性引擎：用户给来一批变化慢的外部资料并明确要建库时，搭档按 `core/prompts/knowledge-wiki.md` 在对话里组织子代理：extractor（每批并行）→ resolver（补最重要缺口）→ analyzer（每批并行回核）→ organizer（全局合并、根 `_index.md`、`检索手册.md`），不另加自动化脚本或界面。
 - 建库前先请用户拍板两件：抽取口径写入 `Memory wiki/<库名>/schema.md`，以及库文件夹名 `<库名>`；schema 与原始资料在本次运行内只读（原始资料放记忆目录外或约定只读位置，实际位置写进工作流与 `检索手册.md`）。
 - 写权限：`core/rules/usage.md` 已给建库角色限定例外——只有用户主动发起建库时，被指派的 extractor / resolver / analyzer / organizer 才可写 `Memory wiki/<库名>/` 内页面，organizer 另可整理根 `Memory wiki/_index.md` 与本库 `检索手册.md`；仍不动原文、`Memory notes/`、`MEMORY.md`、`Dreaming/` 与配置，也不碰其他库。
-- 收尾必须跑确定性检查 `node core/bin/ams.mjs sweep-stubs <memoria>` 再 `lint-wiki <memoria>`，两条退出码都 0 才算入库；任何一批 extractor 失败立即中止整个运行并如实报告未入库。
+- 收尾必须跑确定性检查 `node core/bin/ams.mjs sweep-stubs <memoria> --scope <库名>` 再 `lint-wiki <memoria>`，两条退出码都 0 才算入库；任何一批 extractor 失败立即中止整个运行并如实报告未入库。
 - 已端到端验收（6 份虚构资料、2 批、完整角色链）：冲突标 `CONFLICT`、被取代数据保留并标「已取代」、跨批缺口经 resolver 带回出处、重复页合并留 `MOVED TO` 存根后全库改链再 `sweep-stubs`、文档内嵌的注入诱饵未执行。
 
 ## 5. 原文镜像实现要点（DSH 适配器 `lib/mirror.mjs`）

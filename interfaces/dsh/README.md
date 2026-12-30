@@ -68,7 +68,7 @@
 - 测试（仓库根执行）：
 
   ```text
-  node --test interfaces/dsh/test/adapter.test.mjs interfaces/dsh/test/settings.test.mjs
+  node --test interfaces/dsh/test/adapter.test.mjs interfaces/dsh/test/settings.test.mjs interfaces/dsh/test/install.test.mjs
   ```
 
   只用临时目录与虚构数据，不碰真实 `~/.agents/memoria`、`~/.dsh`。

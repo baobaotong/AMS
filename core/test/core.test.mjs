@@ -8,7 +8,7 @@ import { DEFAULT_SYSTEM_CONFIG, expandPath, isValidTime, loadHostConfig, loadSys
 import { readState, writeState, setSessionStatus, emptyState } from '../lib/state.mjs'
 import { parseIdentityCard, selectPending, scanRawSessions } from '../lib/select.mjs'
 import { actualCost, estimateAnalyzerRecord, estimateRun, modelLabel, normalizePrice, tokensToCost } from '../lib/cost.mjs'
-import { lintWiki, parseFrontmatter, sweepStubs } from '../lib/wiki.mjs'
+import { lintNotes, lintWiki, parseFrontmatter, sweepStubs } from '../lib/wiki.mjs'
 import { gitBackup, gitLogCount } from '../lib/git.mjs'
 import { writeReport, renderReport } from '../lib/report.mjs'
 import { isNightlyDue, parseOrganizerJson, outputText, fillTemplate } from '../lib/dreaming.mjs'
@@ -273,6 +273,76 @@ test('wiki 机械检查：完整则通过；缺条目、死链、坏 frontmatter
     const parsed = parseFrontmatter('---\nname: alpha\ndescription: "甲页"\n---\n正文')
     assert.equal(parsed.data.name, 'alpha')
     assert.equal(parsed.data.description, '甲页')
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('wiki 机械检查补全：slug、重复 frontmatter、索引重复与分组、子索引、100KB 范围、sweepStubs 限库', () => {
+  const t = makeMemoria()
+  try {
+    const wiki = join(t.memoriaDir, 'Memory wiki')
+    writeWikiPage(t.memoriaDir, 'alpha.md', { body: '正文' })
+    writeWikiPage(t.memoriaDir, 'beta.md', { body: '正文' })
+    const indexFile = join(wiki, '_index.md')
+    writeFileSync(indexFile, '# 地图\n\n## 领域\n- [[alpha]] —— 甲\n- [[beta]] —— 乙\n', 'utf8')
+    assert.equal(lintWiki(t.memoriaDir).ok, true, lintWiki(t.memoriaDir).problems.join('\n'))
+
+    writeWikiPage(t.memoriaDir, 'Bad_Slug.md', { name: 'Bad_Slug', body: '正文' })
+    assert.match(lintWiki(t.memoriaDir).problems.join('\n'), /slug 不合法/)
+    writeWikiPage(t.memoriaDir, 'Bad_Slug.md', { name: 'bad-slug', body: '正文' })
+    writeFileSync(join(wiki, 'Bad_Slug.md'), '---\nname: Bad_Slug\ndescription: 甲\ndescription: 乙\n---\n\n正文\n', 'utf8')
+    assert.match(lintWiki(t.memoriaDir).problems.join('\n'), /frontmatter 字段重复（description）/)
+    writeWikiPage(t.memoriaDir, 'Bad_Slug.md', { name: 'Bad_Slug', body: '---\nname: Bad_Slug\ndescription: 重复块\n---\n' })
+    assert.match(lintWiki(t.memoriaDir).problems.join('\n'), /重复 frontmatter 块/)
+
+    // 索引：重复条目、单行两条、缺分组
+    writeFileSync(indexFile, '# 地图\n\n## 领域\n- [[alpha]] —— 甲\n- [[alpha]] —— 甲2\n- [[beta]] —— 乙\n', 'utf8')
+    assert.match(lintWiki(t.memoriaDir).problems.join('\n'), /_index\.md 出现重复条目：\[\[alpha\]\]/)
+    writeFileSync(indexFile, '# 地图\n\n## 领域\n- [[alpha]] —— 甲 / [[beta]] —— 乙\n', 'utf8')
+    assert.match(lintWiki(t.memoriaDir).problems.join('\n'), /每个条目应独占一行/)
+    writeFileSync(indexFile, '# 地图\n\n- [[alpha]] —— 甲\n- [[beta]] —— 乙\n', 'utf8')
+    assert.match(lintWiki(t.memoriaDir).problems.join('\n'), /缺少按领域分组/)
+    writeFileSync(indexFile, '# 地图\n\n## 领域\n- [[alpha]] —— 甲\n- [[beta]] —— 乙\n', 'utf8')
+
+    mkdirSync(join(wiki, 'sub'), { recursive: true })
+    writeFileSync(join(wiki, 'sub', '_index.md'), '# 子索引\n', 'utf8')
+    assert.match(lintWiki(t.memoriaDir).problems.join('\n'), /禁止子目录 _index\.md：sub\/_index\.md/)
+
+    mkdirSync(join(wiki, 'lib'), { recursive: true })
+    writeFileSync(join(wiki, 'lib', '检索手册.md'), 'x'.repeat(100 * 1024 + 1), 'utf8')
+    assert.match(lintWiki(t.memoriaDir).problems.join('\n'), /文件超过 100KB：lib\/检索手册\.md/)
+
+    writeFileSync(join(wiki, 'root-old.md'), 'MOVED TO [[alpha]]\n', 'utf8')
+    writeFileSync(join(wiki, 'lib', 'lib-old.md'), 'MOVED TO [[beta]]\n', 'utf8')
+    const removed = sweepStubs(t.memoriaDir, { scope: 'lib' })
+    assert.deepEqual(removed, ['lib/lib-old.md'])
+    assert.equal(existsSync(join(wiki, 'root-old.md')), true)
+    assert.equal(existsSync(join(wiki, 'lib', 'lib-old.md')), false)
+    assert.throws(() => sweepStubs(t.memoriaDir, { scope: '../outside' }), /越界/)
+    assert.deepEqual(sweepStubs(t.memoriaDir), ['root-old.md'])
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('notes 机械检查：NOTES.md 存在非空、禁止子索引、退役存根格式与目标合法', () => {
+  const t = makeMemoria()
+  try {
+    const notes = join(t.memoriaDir, 'Memory notes')
+    assert.equal(lintNotes(t.memoriaDir).ok, true)
+    mkdirSync(join(notes, '主题'), { recursive: true })
+    writeFileSync(join(notes, '主题', 'new-rule.md'), '# 新规则\n\n正文\n', 'utf8')
+    writeFileSync(join(notes, '主题', 'old-rule.md'), 'MOVED TO Memory notes/主题/new-rule.md\n', 'utf8')
+    assert.equal(lintNotes(t.memoriaDir).ok, true, lintNotes(t.memoriaDir).problems.join('\n'))
+    writeFileSync(join(notes, '主题', 'old-rule.md'), 'MOVED TO 别的笔记\n', 'utf8')
+    assert.match(lintNotes(t.memoriaDir).problems.join('\n'), /退役笔记存根必须只有一行/)
+    writeFileSync(join(notes, '主题', 'old-rule.md'), 'MOVED TO Memory notes/主题/missing.md\n', 'utf8')
+    assert.match(lintNotes(t.memoriaDir).problems.join('\n'), /指向不存在或仍是存根/)
+    writeFileSync(join(notes, '主题', '_index.md'), '# 子索引\n', 'utf8')
+    assert.match(lintNotes(t.memoriaDir).problems.join('\n'), /禁止子索引/)
+    writeFileSync(join(notes, 'NOTES.md'), '   \n', 'utf8')
+    assert.match(lintNotes(t.memoriaDir).problems.join('\n'), /NOTES\.md 为空/)
   } finally {
     t.cleanup()
   }

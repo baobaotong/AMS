@@ -38,11 +38,11 @@
 在记忆目录上执行：
 
 ```text
-node <公共核心>/bin/ams.mjs sweep-stubs <记忆目录>
+node <公共核心>/bin/ams.mjs sweep-stubs <记忆目录> --scope <库名>
 node <公共核心>/bin/ams.mjs lint-wiki <记忆目录>
 ```
 
-两条都通过（退出码 0）才算入库：不能有死链、每个活跃页都要有根 `_index.md` 条目且每个条目都指向活跃页、frontmatter 的 `name` 与文件名一致且有 `description`、存根已清。不过就把问题修完再重跑；修不过如实报告未入库。
+两条都通过（退出码 0）才算入库：不能有死链、每个活跃页都要有根 `_index.md` 条目且每个条目都指向活跃页、frontmatter 的 `name` 与文件名一致且有 `description`、存根已清。`sweep-stubs --scope` 只清本知识库的存根，不碰其他知识库与经验 wiki。不过就把问题修完再重跑；修不过如实报告未入库。
 
 ## 4. 建完之后
 

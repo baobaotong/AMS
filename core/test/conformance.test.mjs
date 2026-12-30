@@ -195,6 +195,44 @@ test('Dreaming 可更新与合并 Memory notes，原文逐字节保留', async (
   }
 })
 
+test('Dreaming 机械拒绝非法退役笔记存根：organizer 失败并恢复 MEMORY.md', async () => {
+  const t = makeMemoria()
+  try {
+    writeRawSession(t.memoriaDir, 's-badnote', { body: '原文' })
+    const notesDir = join(t.memoriaDir, 'Memory notes', '主题')
+    mkdirSync(notesDir, { recursive: true })
+    writeFileSync(join(notesDir, 'bad.md'), '# 笔记\n', 'utf8')
+    const memBefore = readFileSync(join(t.memoriaDir, 'MEMORY.md'), 'utf8')
+    const hostOps = {
+      async runRole(role) {
+        if (role === 'analyzer') {
+          writeFileSync(join(t.memoriaDir, 'Memory wiki', 's-badnote.md'), '---\nname: s-badnote\ndescription: d\n---\n\n正文\n', 'utf8')
+          const idx = join(t.memoriaDir, 'Memory wiki', '_index.md')
+          writeFileSync(idx, `${readFileSync(idx, 'utf8').trimEnd()}\n- [[s-badnote]] —— 摘要\n`, 'utf8')
+          return { ok: true, output: 'summary', usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
+        }
+        writeFileSync(join(notesDir, 'bad.md'), 'MOVED TO 不合法格式\n', 'utf8')
+        return { ok: true, output: JSON.stringify({ index_entries: lintWiki(t.memoriaDir).entries, changes: [] }), usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
+      },
+    }
+    const result = await runDreaming({
+      memoriaDir: t.memoriaDir,
+      coreDir,
+      trigger: 'manual',
+      host: 'dsh',
+      systemConfig: { nightly_time: '03:00', budget_cap_cny: 40, dreaming_host: 'dsh' },
+      hostConfig: { models: {} },
+      now: new Date(2026, 11, 30, 15, 6, 0),
+      hostOps,
+    })
+    assert.equal(result.result, '失败', result.error || result.failures?.map((f) => f.reason).join('\n'))
+    assert.match(result.failures.map((f) => f.reason).join('\n'), /Memory notes 机械检查未过/)
+    assert.equal(readFileSync(join(t.memoriaDir, 'MEMORY.md'), 'utf8'), memBefore)
+  } finally {
+    t.cleanup()
+  }
+})
+
 test('Dreaming 任务消息机械附带 NOTES.md 内容与主题笔记清单（不靠模型自己想起去读）', async () => {
   const t = makeMemoria()
   try {

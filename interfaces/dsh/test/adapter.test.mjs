@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createMirror, formatLocalTime, safeFileName } from '../lib/mirror.mjs'
 import { buildMemorySection, buildHostNote } from '../lib/inject.mjs'
 import { collectUsageFromSession, createRolePromptRegistry, createRoleRunner, createUsageTracker } from '../lib/dreaming-host.mjs'
-import { formatDreamingSummary, loadCore } from '../index.js'
+import { createDreamingTool, formatDreamingSummary, loadCore } from '../index.js'
 import { makeTemp, makeMemoria } from '../../../core/test/helpers.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -351,4 +351,39 @@ test('loadCore 热重载：核心模块升级后再次加载能读到新导出�
   } finally {
     t.cleanup()
   }
+})
+
+test('Dreaming 发起：非主理宿主提示去主理处；手动与夜间共用同一运行锁，不会并发两轮', async () => {
+  const calls = []
+  const baseConfig = { nightly_time: '03:00', budget_cap_cny: 40, dreaming_host: 'dsh' }
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const makeCore = (dreamingHost = 'dsh') => ({
+    loadSystemConfig: () => ({ config: { ...baseConfig, dreaming_host: dreamingHost }, warnings: [] }),
+    loadHostConfig: () => ({ models: {}, labels: { user: '用户', assistant: '助手' } }),
+    writeFailureReport: () => ({ file: 'report.md' }),
+    async runDreaming(opts) { calls.push(opts); await gate; return { result: 'no_pending', message: '没有待整理的新会话。' } },
+  })
+  const anchor = { id: 'agent-1', status: 'idle', session: { header: { origin: 'main' } } }
+  const mkCtx = () => ({
+    get(service) {
+      if (service === 'agents') return { get: (id) => (id === anchor.id ? anchor : undefined), list: () => [anchor] }
+      return undefined
+    },
+  })
+  const nonMaster = createDreamingTool({ ctx: mkCtx(), core: makeCore('other'), amsDir: 'ams', hostConfigFile: 'host.json', memoriaDir: 'mem' })
+  assert.match(await nonMaster.tool.execute({}, { agent: anchor }), /当前主理宿主是 other/)
+  assert.equal((await nonMaster.runDreamingNow({ trigger: 'nightly' })).result, '非主理宿主')
+  assert.equal(nonMaster.isBusy(), false)
+
+  const one = createDreamingTool({ ctx: mkCtx(), core: makeCore('dsh'), amsDir: 'ams', hostConfigFile: 'host.json', memoriaDir: 'mem' })
+  const first = one.tool.execute({}, { agent: anchor })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(one.isBusy(), true)
+  assert.match(await one.tool.execute({}, { agent: anchor }), /上一轮 Dreaming 还在运行中/)
+  assert.equal((await one.runDreamingNow({ trigger: 'nightly' })).result, '失败')
+  assert.equal(calls.length, 1)
+  release()
+  assert.match(await first, /没有待整理/)
+  assert.equal(one.isBusy(), false)
 })

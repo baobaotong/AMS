@@ -230,6 +230,16 @@ test('用量事件流累计器：子代理 settle 后 live 会话已移除也能
   assert.deepEqual(out.usage, { inputTokens: 105, outputTokens: 26, cacheReadTokens: 30, cacheWriteTokens: 0, reasoningTokens: 0 })
   assert.equal(out.model, 'p/m')
   assert.equal(tracker.peek('child-x'), null) // take 之后清掉
+  // 真实适配器用 onlyWatched：只累计本角色跟踪的子代理，不为无关会话（如主会话）永久堆内存
+  const scoped = createUsageTracker({ onlyWatched: true })
+  scoped.onEvent({ id: 'main-chat' }, ev(1, 'assistant/message', { message: { source: { provider: 'p', model: 'm' } }, usage: { inputTokens: 999, outputTokens: 99 } }))
+  assert.equal(scoped.peek('main-chat'), null)
+  scoped.watch('child-w')
+  scoped.onEvent({ id: 'child-w' }, ev(1, 'assistant/message', { message: { source: { provider: 'p', model: 'mw' } }, usage: { inputTokens: 42, outputTokens: 7 } }))
+  assert.deepEqual(scoped.peek('child-w'), { usage: { inputTokens: 42, outputTokens: 7, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 }, model: 'p/mw' })
+  assert.deepEqual(scoped.take('child-w').usage, { inputTokens: 42, outputTokens: 7, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 })
+  scoped.onEvent({ id: 'child-w' }, ev(2, 'assistant/message', { message: { source: { provider: 'p', model: 'mw' } }, usage: { inputTokens: 1, outputTokens: 1 } }))
+  assert.equal(scoped.peek('child-w'), null)
 })
 
 test('用量兜底：全局事件未累计时，从启动时保留的子代理会话对象读回真实 token 与模型（夜间无会话锚点）', async () => {
@@ -386,6 +396,26 @@ test('角色提示词注册表：子代理创建时挂角色规则并禁用 shel
   assert.equal(sections.at(-1).disposed, true)
   assert.equal(restrictDisposed.length, 1)
   assert.equal(registry.policyFor(agent), null)
+  // lead 角色：restrict 用专门的 leadDenyTools（文件/shell/代码/再委派/记忆写入/dreaming 全禁）
+  const leadRestrict = []
+  const leadRegistry = createRolePromptRegistry({ denyTools: core.SHELL_CODE_TOOL_DENY, leadDenyTools: core.LEAD_DENY_TOOLS })
+  leadRegistry.reserve('child-lead', 'lead 规则正文', { role: 'dreaming-lead', restricted: true })
+  const leadAgent = {
+    id: 'agent-lead',
+    session: { id: 'child-lead' },
+    ctx: {
+      effect(fn) { return fn() },
+      systemPrompt: { section: () => () => {} },
+      tools: { restrict(filter) { leadRestrict.push(filter); return () => {} } },
+    },
+  }
+  assert.equal(leadRegistry.attach(leadAgent), true)
+  assert.equal(leadRestrict.length, 1)
+  for (const tool of ['read', 'grep', 'glob', 'write', 'edit', 'apply_patch', 'read_image', 'pwsh', 'run_code', 'cua_run_code', 'ams_write', 'dreaming', 'subagent', 'subagent_fork', 'send_message', 'list_agents', 'file_placement']) {
+    assert.equal(leadRestrict[0].deny.includes(tool), true, `lead 应禁用 ${tool}`)
+  }
+  assert.deepEqual(leadRegistry.policyFor(leadAgent), { role: 'dreaming-lead', library: null, restricted: true })
+  assert.equal(leadRegistry.release('child-lead'), true)
 })
 
 test('工具返回摘要：无待整理、部分失败、预算挡下都讲人话开头', () => {
@@ -395,6 +425,8 @@ test('工具返回摘要：无待整理、部分失败、预算挡下都讲人�
   assert.match(ok, /Dreaming 部分失败：待整理 3 份，成功 2 份，失败 1 份/)
   assert.match(ok, /本轮触发瘦身/)
   assert.match(ok, /次夜同批重试/)
+  const withLead = formatDreamingSummary({ ...ok, result: '成功', leadReport: { inputs_expected: 3, inputs_processed: 2, failures: [{ input: 's2.md', reason: '坏了' }], organized: true, index_entries: 4, changes: ['合并 a'] } })
+  assert.match(withLead, /lead 汇报（模型）：期望 3 份，处理 2 份，失败 1 份；organizer 完成；_index\.md 4 条/)
 })
 
 test('loadCore 热重载：核心模块升级后再次加载能读到新导出（按内容哈希版本化加载）', () => {
@@ -524,7 +556,13 @@ test('权限守门 tools.guard：普通会话记忆实例内只许写 Memory not
     const ctx = { get: (service) => (service === 'workingDirectory' ? { get: () => memoriaDir } : undefined) }
     const mainAgent = { id: 'main-1', session: { id: 'main-1', header: { cwd: memoriaDir }, snapshotEvents: () => [] } }
     const dreamAgent = { id: 'dream-1', session: { id: 'dream-1', header: { cwd: memoriaDir }, snapshotEvents: () => [] } }
-    const rolePrompts = { policyFor: (agent) => (agent && agent.id === 'dream-1' ? { role: 'dreaming-analyzer', library: null, restricted: true } : null) }
+    const rolePrompts = {
+      policyFor: (agent) => {
+        if (agent && agent.id === 'dream-1') return { role: 'dreaming-analyzer', library: null, restricted: true }
+        if (agent && agent.id === 'lead-1') return { role: 'dreaming-lead', library: null, restricted: true }
+        return null
+      },
+    }
     const knowledgeRoles = new Map()
     const guard = createMemoryGuard({ core, memoriaDir, ctx, rolePrompts, knowledgeRoles })
     // 普通主会话：只能写 Memory notes
@@ -550,6 +588,11 @@ test('权限守门 tools.guard：普通会话记忆实例内只许写 Memory not
     assert.match(guard({ name: 'pwsh', agent: dreamAgent, arguments: {} }), /受限角色 dreaming-analyzer 禁止使用 shell\/代码工具 pwsh/)
     assert.match(guard({ name: 'cua_run_code', agent: dreamAgent, arguments: {} }), /受限角色 dreaming-analyzer 禁止/)
     assert.match(guard({ name: 'write', agent: dreamAgent, arguments: { file_path: join(memoriaDir, '..', 'workspace', 'project.js') } }), /受限角色 dreaming-analyzer 只允许写记忆实例内/)
+    // Dreaming lead：只编排，不读记录、不改记忆、不能再委派或调 dreaming；文件/shell/记忆工具全部拒绝
+    const leadAgent = { id: 'lead-1', session: { id: 'lead-1', header: { cwd: memoriaDir }, snapshotEvents: () => [] } }
+    for (const tool of ['read', 'grep', 'glob', 'write', 'edit', 'apply_patch', 'read_image', 'pwsh', 'run_code', 'cua_run_code', 'ams_write', 'dreaming', 'subagent', 'subagent_fork', 'send_message', 'list_agents', 'file_placement']) {
+      assert.match(guard({ name: tool, agent: leadAgent, arguments: { file_path: join(memoriaDir, 'Memory notes', 'x.md') } }), /受限角色 dreaming-lead 禁止使用工具/, `lead 应被拒绝 ${tool}`)
+    }
     // 知识 wiki 建库角色：从子代理任务提示词的机械标记识别
     const kbAgent = {
       id: 'kb-1',

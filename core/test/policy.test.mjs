@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join, resolve } from 'node:path'
 import {
+  LEAD_DENY_TOOLS,
   SHELL_CODE_TOOL_DENY,
   createWritePolicy,
   isValidLibraryName,
@@ -110,4 +111,12 @@ test('权限辅助：库名校验、知识 wiki 角色机械标记、受限角�
   for (const tool of ['pwsh', 'bash', 'run_code', 'cua_run_code', 'execute_command']) {
     assert.equal(SHELL_CODE_TOOL_DENY.includes(tool), true, `应禁用 ${tool}`)
   }
+  for (const tool of ['read', 'grep', 'glob', 'write', 'edit', 'apply_patch', 'read_image', 'ams_write', 'dreaming', 'subagent', 'subagent_fork', 'send_message', 'list_agents', 'file_placement', 'pwsh']) {
+    assert.equal(LEAD_DENY_TOOLS.includes(tool), true, `lead 应禁用 ${tool}`)
+  }
+  const lead = createWritePolicy({ memoriaDir: ROOT, role: 'dreaming-lead' })
+  denied(lead, 'Memory notes/a.md')
+  denied(lead, 'Memory wiki/a.md')
+  denied(lead, 'MEMORY.md')
+  denied(lead, '..\\workspace\\project.js')
 })

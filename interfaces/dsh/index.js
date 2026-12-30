@@ -88,6 +88,10 @@ export function formatDreamingSummary(summary) {
     + `organizer ${summary.organizerDone ? '完成' : '未完成'}；_index.md ${summary.indexEntries} 条；`
     + `MEMORY.md ${summary.memory?.lines ?? '?'} 行 / ${summary.memory?.bytes ?? '?'} 字节${summary.memory?.slimmed ? '（本轮触发瘦身）' : ''}；`
     + `预估 ${Number(summary.estimatedCost ?? 0).toFixed(4)} 元 / 实际约 ${Number(summary.actualCost ?? 0).toFixed(4)} 元。`
+  if (summary.leadReport && typeof summary.leadReport === 'object') {
+    const lr = summary.leadReport
+    text += `\nlead 汇报（模型）：期望 ${Number(lr.inputs_expected) || 0} 份，处理 ${Number(lr.inputs_processed) || 0} 份，失败 ${Array.isArray(lr.failures) ? lr.failures.length : 0} 份；organizer ${lr.organized ? '完成' : '未完成'}；_index.md ${lr.index_entries ?? '未知'} 条。`
+  }
   if (Array.isArray(summary.failures) && summary.failures.length > 0) {
     text += `\n失败明细：\n${summary.failures.slice(0, 5).map((f) => `- ${f.file}：${f.reason}`).join('\n')}`
   }
@@ -289,7 +293,7 @@ export function apply(ctx) {
     attachments: attachmentsFacade,
     log: logWarn,
   })
-  const usageTracker = createUsageTracker()
+  const usageTracker = createUsageTracker({ onlyWatched: true })
   const rolePrompts = createRolePromptRegistry({ denyTools: core.SHELL_CODE_TOOL_DENY, leadDenyTools: core.LEAD_DENY_TOOLS })
   const knowledgeRoles = new Map()
 

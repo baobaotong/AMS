@@ -506,6 +506,10 @@ test('报告：同分钟撞名加 -2；字段齐全且不写正文', () => {
       assert.equal(text.includes(expected), true, `报告缺少字段：${expected}`)
     }
     assert.equal(renderReport({ ...data, trigger: 'nightly', result: '失败', failures: [{ file: 's1.md', reason: '坏了', retry: true }] }).includes('次夜同批重试'), true)
+    assert.match(text, /本轮所用模型：.*lead=/)
+    const withLead = renderReport({ ...data, leadReport: { inputs_expected: 2, inputs_processed: 2, failures: [], organized: true, index_entries: 3, changes: ['合并 a'] } })
+    assert.match(withLead, /lead 汇报：期望 2 份，处理 2 份，失败 0 份/)
+    assert.match(renderReport({ ...data, leadReportError: 'lead 汇报失败：超时' }), /lead 汇报：未完成（lead 汇报失败：超时）/)
   } finally {
     t.cleanup()
   }

@@ -28,8 +28,13 @@ export function isValidLibraryName(library) {
 
 // 与 DSH tools.restrict 口径一致：受限角色（Dreaming / 知识 wiki 角色）禁用 shell 与代码执行类工具。
 export const SHELL_CODE_TOOL_DENY = ['pwsh', 'bash', 'shell', 'run_code', 'cua_run_code', 'execute_command', 'terminal', 'node_python']
-// lead 是模型子代理，但原设计要求它不读会话记录、不改记忆：连文件读写/搜索工具也不给它。
-export const LEAD_DENY_TOOLS = [...SHELL_CODE_TOOL_DENY, 'read', 'grep', 'glob', 'write', 'edit', 'apply_patch']
+// lead 是模型子代理，但原设计要求它不读会话记录、不改记忆：文件读写/搜索、shell/代码、再委派、
+// 记忆写入工具与 dreaming 入口都不给它，只让它输出规划/汇报 JSON。
+export const LEAD_DENY_TOOLS = [
+  ...SHELL_CODE_TOOL_DENY,
+  'read', 'grep', 'glob', 'write', 'edit', 'apply_patch', 'read_image', 'ams_write',
+  'dreaming', 'subagent', 'subagent_fork', 'send_message', 'list_agents', 'file_placement',
+]
 
 function inside(root, target) {
   const rel = relative(root, target)

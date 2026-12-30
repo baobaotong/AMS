@@ -30,8 +30,11 @@ export function collectUsageFromSession(session) {
 
 // 子代理 settle 后可能立刻从 live sessions/agents 表移除，所以适配器在 session/event 事件流里
 // 顺手累计每场会话的 assistant/message.usage，runRole 结束时按 childId 取走（take）。
-export function createUsageTracker() {
+// 真实适配器开启 onlyWatched：全局 session/event 只累计本角色正在跟踪的子代理 childId，
+// 不把主会话等无关会话的 usage 永久堆在内存里（watch/unwatch 由 runRole 维护）。
+export function createUsageTracker({ onlyWatched = false } = {}) {
   const map = new Map()
+  const watched = new Set()
   const empty = () => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 })
   function ensure(id) {
     let entry = map.get(id)
@@ -42,10 +45,18 @@ export function createUsageTracker() {
     return entry
   }
   return {
+    watch(id) {
+      watched.add(String(id))
+    },
+    unwatch(id) {
+      watched.delete(String(id))
+    },
     onEvent(session, event) {
       if (!session || !event || event.type !== 'assistant/message') return
+      const key = String(session.id)
+      if (onlyWatched && !watched.has(key)) return
       const data = event.data ?? {}
-      const entry = ensure(String(session.id))
+      const entry = ensure(key)
       const u = data.usage ?? data.message?.usage
       if (u) {
         for (const key of Object.keys(entry.usage)) entry.usage[key] += Number(u[key] ?? 0) || 0
@@ -61,6 +72,7 @@ export function createUsageTracker() {
       const key = String(id)
       const entry = map.get(key)
       if (entry) map.delete(key)
+      watched.delete(key)
       return entry ?? { usage: empty(), model: '' }
     },
   }
@@ -212,6 +224,7 @@ export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usa
         rolePrompts.reserve(reservedChildId, prompt, { role: policyRole, restricted: true })
         reserved = true
       }
+      if (reservedChildId) usageTracker?.watch?.(reservedChildId)
       const taskMessage = typeof meta?.taskMessage === 'string' && meta.taskMessage.trim()
         ? meta.taskMessage
         : `请按系统指令完成本次 ${role} 任务，只返回最终结果。`
@@ -300,6 +313,7 @@ export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usa
           // ignore
         }
       }
+      if (reservedChildId) usageTracker?.unwatch?.(reservedChildId)
       release()
     }
   }

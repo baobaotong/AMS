@@ -26,7 +26,7 @@ function makeFakeRoles(memoriaDir, options = {}) {
       if (options.leadMode === 'fail') return { ok: false, error: '模拟 lead 规划失败', output: '', usage: { inputTokens: 7, outputTokens: 0 }, model: 'p/lead-model' }
       if (options.leadMode === 'badjson') return { ok: true, output: '我规划好了，但忘了给 JSON。', usage: { inputTokens: 7, outputTokens: 3 }, model: 'p/lead-model' }
       if (options.leadMode === 'incomplete') return fakeLeadReply(role, meta, { incomplete: true })
-      return fakeLeadReply(role, meta)
+      return fakeLeadReply(role, meta, options.leadOverrides ?? {})
     }
     if (role === 'analyzer') {
       state.active += 1
@@ -134,6 +134,8 @@ test('Dreaming 成功一轮：并行 analyzer → 全部完成后 organizer → 
     assert.equal(leadReportCall.meta.taskMessage.includes('"inputs_expected":3'), true)
     assert.equal(first.leadReport.inputs_processed, 3)
     assert.equal(first.leadReport.organized, true)
+    assert.match(report, /lead 汇报：期望 3 份，处理 3 份，失败 0 份/)
+    assert.match(report, /本轮所用模型：.*organizer=.*；lead=/)
     // 角色规则走系统级模板（只填记忆目录）；每份 analyzer 的任务消息才带自己的原文路径与批次
     const analyzerPromptSeen = new Set()
     for (const call of fake.calls.filter((c) => c.role === 'analyzer')) {
@@ -478,5 +480,42 @@ test('lead 规划失败或工作流不合法：不运行 analyzer/organizer，�
     } finally {
       t.cleanup()
     }
+  }
+})
+
+test('lead 工作流宽松解析与汇报校验：完整路径与代码块 JSON 可用；非法汇报只记失败不推翻整理结果', async () => {
+  const t = makeMemoria()
+  try {
+    seedSessions(t.memoriaDir, makeRecords(2))
+    const fake = makeFakeRoles(t.memoriaDir, { leadOverrides: { fullPath: true, fence: true } })
+    const out = await runDreaming({
+      memoriaDir: t.memoriaDir, coreDir, trigger: 'manual', host: 'dsh',
+      systemConfig: { nightly_time: '03:00', budget_cap_cny: 40, dreaming_host: 'dsh' },
+      hostConfig: { models: MODELS }, now: new Date(2026, 11, 30, 14, 20, 0), hostOps: fake.hostOps,
+    })
+    assert.equal(out.result, '成功', out.error || out.failures?.map((f) => f.reason).join('；'))
+    assert.equal(out.success, 2)
+    assert.equal(out.leadReport.inputs_processed, 2)
+    assert.match(readFileSync(out.reportFile, 'utf8'), /lead 汇报：期望 2 份，处理 2 份/)
+  } finally {
+    t.cleanup()
+  }
+  const t2 = makeMemoria()
+  try {
+    seedSessions(t2.memoriaDir, makeRecords(2))
+    const fake = makeFakeRoles(t2.memoriaDir, { leadOverrides: { badReport: true } })
+    const out = await runDreaming({
+      memoriaDir: t2.memoriaDir, coreDir, trigger: 'manual', host: 'dsh',
+      systemConfig: { nightly_time: '03:00', budget_cap_cny: 40, dreaming_host: 'dsh' },
+      hostConfig: { models: MODELS }, now: new Date(2026, 11, 30, 14, 21, 0), hostOps: fake.hostOps,
+    })
+    assert.equal(out.result, '成功', out.error || out.failures?.map((f) => f.reason).join('；'))
+    assert.equal(out.leadReport, null)
+    assert.match(out.leadReportError, /不符合约定/)
+    const report = readFileSync(out.reportFile, 'utf8')
+    assert.match(report, /lead 汇报：未完成/)
+    assert.match(report, /不影响本轮记忆整理结果/)
+  } finally {
+    t2.cleanup()
   }
 })

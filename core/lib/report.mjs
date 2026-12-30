@@ -65,7 +65,13 @@ export function renderReport(data) {
   }
   const models = data.models && typeof data.models === 'object' ? data.models : {}
   if (Object.keys(models).length > 0) {
-    lines.push(`- 本轮所用模型：analyzer=${clean(models.analyzer ?? '', 120)}；organizer=${clean(models.organizer ?? '', 120)}`)
+    lines.push(`- 本轮所用模型：analyzer=${clean(models.analyzer ?? '', 120)}；organizer=${clean(models.organizer ?? '', 120)}；lead=${clean(models.lead ?? '', 120)}`)
+  }
+  const leadReport = data.leadReport && typeof data.leadReport === 'object' && !Array.isArray(data.leadReport) ? data.leadReport : null
+  if (leadReport) {
+    lines.push(`- lead 汇报：期望 ${Number(leadReport.inputs_expected) || 0} 份，处理 ${Number(leadReport.inputs_processed) || 0} 份，失败 ${Array.isArray(leadReport.failures) ? leadReport.failures.length : 0} 份；organizer 完成：${leadReport.organized ? '是' : '否'}；_index.md 条目数：${leadReport.index_entries ?? '未知'}；changes ${Array.isArray(leadReport.changes) ? leadReport.changes.length : 0} 条`)
+  } else if (data.leadReportError) {
+    lines.push(`- lead 汇报：未完成（${clean(data.leadReportError, 200)}）`)
   }
   lines.push(`- 后续：${clean(data.notes || '无待办。', 500)}`)
   lines.push('')
@@ -91,5 +97,6 @@ export function modelLabels(models = {}) {
   return {
     analyzer: modelLabel(models?.analyzer, 'analyzer'),
     organizer: modelLabel(models?.organizer, 'organizer'),
+    lead: modelLabel(models?.lead, 'lead'),
   }
 }

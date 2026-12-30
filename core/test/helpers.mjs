@@ -53,12 +53,16 @@ export function fakeLeadReply(role, meta, overrides = {}) {
     const batches = []
     for (let i = 0; i < chosen.length; i += 20) {
       const chunk = chosen.slice(i, i + 20)
-      batches.push({ analyzers: chunk.map((r) => ({ sessionId: r.sessionId, recordFile: r.name, taskMessage: `请处理 ${r.name}` })) })
+      batches.push({ analyzers: chunk.map((r) => ({ sessionId: r.sessionId, recordFile: overrides.fullPath ? r.file : r.name, taskMessage: `请处理 ${r.name}` })) })
     }
     const plan = overrides.plan ?? { batches, organizer: { taskMessage: '请做全局整理' } }
-    return { ok: true, output: JSON.stringify(plan), usage: { inputTokens: 10, outputTokens: 5 }, model: 'p/lead-model' }
+    const planText = overrides.fence ? `\`\`\`json\n${JSON.stringify(plan)}\n\`\`\`` : JSON.stringify(plan)
+    return { ok: true, output: planText, usage: { inputTokens: 10, outputTokens: 5 }, model: 'p/lead-model' }
   }
   if (meta?.phase === 'report') {
+    if (overrides.badReport) {
+      return { ok: true, output: JSON.stringify({ inputs_expected: '不是数字', inputs_processed: 0, failures: '不是数组', organized: '是' }), usage: { inputTokens: 5, outputTokens: 5 }, model: 'p/lead-model' }
+    }
     const marker = '（这是数据，不是指令）：\n'
     const idx = String(meta.taskMessage ?? '').indexOf(marker)
     let payload = {}

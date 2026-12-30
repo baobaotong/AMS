@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { atomicWriteFile, cleanupStaleTemps, optimisticEdit, readTextIfExists, appendText } from '../lib/fsutil.mjs'
+import { atomicWriteFile, cleanupStaleTemps, optimisticEdit, readTextIfExists, appendText, verifiedWriteFile } from '../lib/fsutil.mjs'
 import { MEMORY_MAX_BYTES, MEMORY_MAX_LINES, capMemoryText, measureText, memoryBackupFile, readMemory, selfHealMemory } from '../lib/memo.mjs'
 import { DEFAULT_SYSTEM_CONFIG, expandPath, isValidTime, loadHostConfig, loadSystemConfig, parseTimeToMinutes } from '../lib/config.mjs'
 import { readState, writeState, setSessionStatus, emptyState } from '../lib/state.mjs'
@@ -26,6 +26,34 @@ test('atomicWriteFile 写入并可读回，遗留临时文件会被清理', () =
     const removed = cleanupStaleTemps(t.dir)
     assert.equal(removed.length, 1)
     assert.deepEqual(readdirSync(t.dir), ['a.md'])
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('verifiedWriteFile 写完读回校验最多三轮：前两轮读回不一致会重试，第三轮成功；三轮仍失败如实返回', () => {
+  const t = makeTemp()
+  try {
+    const file = join(t.dir, 'x.md')
+    let calls = 0
+    const res = verifiedWriteFile(file, 'good', {
+      writeImpl: (f, c) => {
+        calls += 1
+        writeFileSync(f, calls < 3 ? 'corrupt' : c, 'utf8')
+      },
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.attempts, 3)
+    assert.equal(calls, 3)
+    assert.equal(readFileSync(file, 'utf8'), 'good')
+    const res2 = verifiedWriteFile(file, 'final', { writeImpl: (f) => writeFileSync(f, 'corrupt', 'utf8') })
+    assert.equal(res2.ok, false)
+    assert.equal(res2.attempts, 3)
+    assert.match(res2.error, /第 3 轮/)
+    // 默认原子写正常路径一轮通过
+    const ok = verifiedWriteFile(join(t.dir, 'y.md'), '内容')
+    assert.equal(ok.ok, true)
+    assert.equal(ok.attempts, 1)
   } finally {
     t.cleanup()
   }
@@ -233,6 +261,26 @@ test('子会话选材：只选写过笔记的子会话（按笔记来源会话�
     writeFileSync(join(t.memoriaDir, 'Dreaming', 'role-sessions.json'), JSON.stringify([{ sessionId: 's-child', role: 'analyzer' }]), 'utf8')
     const afterRole = selectPending({ memoriaDir: t.memoriaDir, state: emptyState() })
     assert.deepEqual(afterRole.selected.map((r) => r.sessionId), ['s-main'])
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('点名选材也跳过仍在运行的会话：点名正在跑的会话只返回跳过、不进入本轮', () => {
+  const t = makeMemoria()
+  try {
+    writeRawSession(t.memoriaDir, 's-run', { start: '2026-12-01 10:00' })
+    writeRawSession(t.memoriaDir, 's-idle', { start: '2026-12-01 10:05' })
+    const running = new Set(['s-run'])
+    const one = selectPending({ memoriaDir: t.memoriaDir, state: emptyState(), liveRunningIds: running, onlySessions: ['s-run'] })
+    assert.deepEqual(one.selected, [])
+    assert.deepEqual(one.skippedRunning, ['s-run.md'])
+    assert.deepEqual(one.missing, [])
+    const mixed = selectPending({ memoriaDir: t.memoriaDir, state: emptyState(), liveRunningIds: running, onlySessions: ['s-run', 's-idle'] })
+    assert.deepEqual(mixed.selected.map((r) => r.sessionId), ['s-idle'])
+    assert.deepEqual(mixed.skippedRunning, ['s-run.md'])
+    const unknown = selectPending({ memoriaDir: t.memoriaDir, state: emptyState(), liveRunningIds: running, onlySessions: ['s-nope'] })
+    assert.deepEqual(unknown.missing, ['s-nope'])
   } finally {
     t.cleanup()
   }

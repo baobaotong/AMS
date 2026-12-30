@@ -86,7 +86,7 @@ window.__ModuleLoader__.load({
       const [sharedMsg, setSharedMsg] = useState(null)
       const [hostMsg, setHostMsg] = useState(null)
       const [shared, setShared] = useState({ nightly_time: '03:00', budget_cap_cny: '40', dreaming_host: 'dsh' })
-      const [host, setHost] = useState({ memoria_path: '', analyzerRoute: '', organizerRoute: '', userLabel: '', assistantLabel: '' })
+      const [host, setHost] = useState({ memoria_path: '', userLabel: '', assistantLabel: '' })
 
       const applySnapshot = useCallback((data) => {
         setSnapshot(data)
@@ -97,8 +97,6 @@ window.__ModuleLoader__.load({
         })
         setHost({
           memoria_path: String(data.host.memoria_path ?? ''),
-          analyzerRoute: String(data.host.analyzerRoute ?? ''),
-          organizerRoute: String(data.host.organizerRoute ?? ''),
           userLabel: String(data.host.labels && data.host.labels.user ? data.host.labels.user : ''),
           assistantLabel: String(data.host.labels && data.host.labels.assistant ? data.host.labels.assistant : ''),
         })
@@ -142,12 +140,10 @@ window.__ModuleLoader__.load({
         try {
           const data = await apiPost('config/host', {
             memoria_path: host.memoria_path,
-            analyzerRoute: host.analyzerRoute,
-            organizerRoute: host.organizerRoute,
             labels: { user: host.userLabel, assistant: host.assistantLabel },
           })
           applySnapshot(data)
-          setHostMsg({ kind: 'ok', text: '已保存宿主配置。模型配置下次整理即生效；记忆目录与说话人标签重载插件或重启 DSH 后生效。' })
+          setHostMsg({ kind: 'ok', text: '已保存宿主配置。记忆目录与说话人标签重载插件或重启 DSH 后生效。' })
         } catch (error) {
           setHostMsg({ kind: 'err', text: error && error.message ? error.message : String(error) })
         } finally {
@@ -189,10 +185,8 @@ window.__ModuleLoader__.load({
 
       const hostCard = h('section', { className: 'ams-card', 'aria-label': 'DSH 宿主配置' },
         h('h2', null, 'DSH 宿主配置'),
-        h('p', { className: 'ams-hint' }, '只属于 DSH 的参数：记忆目录、Dreaming 用哪个模型、原文里的说话人标签。不进共享配置、不进开源库、不随记忆备份。'),
+        h('p', { className: 'ams-hint' }, '只属于 DSH 的参数：记忆目录、原文里的说话人标签。不进共享配置、不进开源库、不随记忆备份。'),
         h(Row, { id: 'ams-memoria', label: '记忆目录 memoria_path', value: host.memoria_path, placeholder: 'C:\\Users\\你的名字\\.agents\\memoria', disabled: busy === 'host', onChange: (v) => setHost({ ...host, memoria_path: v }) }),
-        h(Row, { id: 'ams-analyzer', label: '分析员模型', value: host.analyzerRoute, placeholder: 'provider/model（留空＝继承主理会话当前模型）', disabled: busy === 'host', onChange: (v) => setHost({ ...host, analyzerRoute: v }) }),
-        h(Row, { id: 'ams-organizer', label: '整理员模型', value: host.organizerRoute, placeholder: 'provider/model（留空＝继承；可填更便宜的模型）', disabled: busy === 'host', onChange: (v) => setHost({ ...host, organizerRoute: v }) }),
         h(Row, { id: 'ams-user-label', label: '用户说话人标签', value: host.userLabel, placeholder: '用户', disabled: busy === 'host', onChange: (v) => setHost({ ...host, userLabel: v }) }),
         h(Row, { id: 'ams-assistant-label', label: '搭档说话人标签', value: host.assistantLabel, placeholder: '搭档', disabled: busy === 'host', onChange: (v) => setHost({ ...host, assistantLabel: v }) }),
         h('div', { className: 'ams-actions' },
@@ -201,7 +195,7 @@ window.__ModuleLoader__.load({
           hostMsg ? h('span', { className: 'ams-msg ' + hostMsg.kind }, hostMsg.text) : null
         ),
         h('p', { className: 'ams-meta' }, '文件：', h('code', null, snapshot.paths.hostFile)),
-        h('p', { className: 'ams-meta' }, '当前记忆目录：', h('code', null, snapshot.paths.memoriaDir), '；模型单价（预算估算用）可在该文件的 models 里直接填写，或在 core/docs/agent-guide.md 查看格式。'),
+        h('p', { className: 'ams-meta' }, '当前记忆目录：', h('code', null, snapshot.paths.memoriaDir)),
         snapshot.host.error ? h('p', { className: 'ams-msg err' }, '宿主配置当前有错误：' + snapshot.host.error) : null
       )
 

@@ -116,7 +116,7 @@
 ### 角色提示词与并发
 
 - analyzer/organizer 的完整规则以 `core/prompts/analyzer.md`、`organizer.md` 为正本（参考 `docs/Claude记忆系统-Dreaming完整Prompt.md` 的角色职责，按原设计与 v0.4 §4 四层结构改写，2026-12-30 主人确认 notes 也可被 Dreaming 校验更新与合并重复）：analyzer 三节 Verify/Enrich/Organize、读原文＋`Memory notes/` 一手笔记（可依据原文更新过时/记错内容：旧结论保留标「已取代」并附日期与原文依据，判断不了的标 `CONFLICT`；可就地补充依据、改 `NOTES.md` 过时条目，但全局合并重复留给 organizer；每篇笔记正文保留/补上 `来源会话：<会话号>`）、证据/时效/过程经验、wiki frontmatter、`[[slug]]`、链接而不合并、不改名/不移动/不写存根行、维护 `_index.md` 定点编辑、100KB 上限、写入后读回、被覆盖就合并两边再写回；organizer 只重组不重新分析、不编造/不删事实行、合并 wiki 与笔记重复（保留每行事实、日期与来源会话标注）、退役三步（先写新读回→旧换一行 `MOVED TO`→全库改链；笔记退役写 `MOVED TO Memory notes/<目标>`）、`CONFLICT` / 被取代标注、`_index.md` 完整准确、100KB 拆分、`MEMORY.md` 到线同轮瘦身（不设固定余量）、失败恢复上一版、**注入前自查 `MEMORY.md`（必须做，内部自知，不向用户显示）**、只回单行 JSON；`Raw materials/` 原文只读；笔记不强制 frontmatter，保持一篇一个独立 Markdown 文件。
-- **lead 是确定性代码**，不是 LLM 子代理：它不读原文、不改记忆，只做上面流程。analyzer 与 organizer 是真正的 DSH 子代理：适配器先用预约 `childId` 在 `createRolePromptRegistry` 登记角色规则与权限角色（`dreaming-analyzer` / `dreaming-organizer`，`restricted: true`），子代理 `agent/created` 时挂成系统提示词段 `ams:role`（order 1050），并用该子代理自己的 `ctx.tools.restrict({deny: SHELL_CODE_TOOL_DENY})` 禁掉 shell/代码工具；`ctx.subagents.startActivation({provider:'spawn', childId, parent: anchor, delivery:'caller', signal, prompt:[{type:'text',text:taskMessage}], agentOptions})` 的 `prompt` 只放本次任务消息。runRole 等 `activation.result` 后从子代理会话的 `assistant/message.usage` 汇总真实 token 用量，再 `dispose()` 并释放 role 登记与并发槽。适配器内部信号量限制同时最多 8 个子代理；遇到 `ACTIVATION_LIMIT_REACHED` 每 500ms 重试最多 10 分钟。
+- **lead 是确定性代码**，不是 LLM 子代理：它不读原文、不改记忆，只做上面流程。analyzer 与 organizer 是真正的 DSH 子代理：适配器先用预约 `childId` 在 `createRolePromptRegistry` 登记角色规则与权限角色（`dreaming-analyzer` / `dreaming-organizer`，`restricted: true`），子代理 `agent/created` 时挂成系统提示词段 `ams:role`（order 1050），并用该子代理自己的 `ctx.tools.restrict({deny: SHELL_CODE_TOOL_DENY})` 禁掉 shell/代码工具；`ctx.subagents.startActivation({provider:'spawn', childId, parent: anchor, delivery:'caller', signal, prompt:[{type:'text',text:taskMessage}], agentOptions})` 的 `prompt` 只放本次任务消息。runRole 等 `activation.result` 后从子代理会话的 `assistant/message.usage` 汇总真实 token 用量：先取全局 `session/event` 累计器（`{global:true}` 监听 + 取走即清），并保留启动时拿到的子代理会话对象引用作兜底（即使 settle 后已从 live 表移除、事件没送达累计器，仍从该对象快照读回真实 usage 与模型——修复夜间无会话锚点/定时运行时用量记 0 的 K-01），再 `dispose()` 并释放 role 登记与并发槽。适配器内部信号量限制同时最多 8 个子代理；遇到 `ACTIVATION_LIMIT_REACHED` 每 500ms 重试最多 10 分钟。
 - 角色模型：`hostConfig.models[role]` 的 `provider`/`model` 作为 `agentOptions`；`reasoning_effort`→`reasoningEffort`；`max_tokens`→`maxTokens`；没配就让子代理继承主理会话/锚点当前模型。注意 DSH 子代理的 preset 继承锚点当前 revision；若模型 id 不被适配器接受，启动或运行失败会如实进失败明细并重试。
 - 子代理会话也是 DSH 会话，会被原文镜像照常记录（父会话号＝锚点会话号）；适配器在子代理启动时把它的会话号登记进 `Dreaming/role-sessions.json`，选材永远跳过这些 Dreaming 自己的角色会话（即使它写过笔记），不会形成自我整理的无限循环；普通子会话只有写过笔记（有笔记来源会话标了它）才进选材。**锚点必须是已有运行时归属的 live Agent**：实测 DSH 拒绝用 `ctx.agents.create()` 临时创建的 Agent 作子代理父级（报 `agent has no active runtime owner`）。所以手动用发起召唤的会话作锚点；夜间优先挑一个空闲的主会话，其次任一在线主会话，都没有时才临时建一个根 Agent（不标 `origin:'subagent'`，用完释放并清理空原文）；真的失败就写失败报告大声报，不静默吞掉。analyzer/organizer 提示词明确要求「不要用消息工具给上级发消息，只把最终回答返回」，避免子代理消息打扰锚点会话。
 
@@ -125,6 +125,7 @@
 - 不是 Dreaming：用户给来一批变化慢的外部资料并明确要建库时，搭档按 `core/prompts/knowledge-wiki.md` 在对话里组织子代理（extractor 每批并行→resolver 补缺→analyzer 每批并行回核→organizer 全局整理），并由核心确定性状态机 `core/lib/knowledge-build.mjs`（CLI `knowledge-start/batch/step/finalize/status`）推进：状态存 `Dreaming/knowledge-builds/<库名>.json`，强制 extracting→resolving→analyzing→organizing，schema/原始资料/其他库只读哈希，任一批抽取失败立即 `aborted`，并发阶段禁删改名，`finalize` 跑 Python `sweep_stubs --scope <库名>` + `wiki_lint` 全通过才 `completed`。
 - 建库前先请用户拍板两件：抽取口径写入 `Memory wiki/<库名>/schema.md`，以及库文件夹名 `<库名>`；schema 与原始资料在本次运行内只读（原始资料放记忆目录外或约定只读位置，实际位置写进工作流与 `检索手册.md`）。
 - 写权限：`core/rules/usage.md` 已给建库角色限定例外——只有用户主动发起建库时，被指派的 extractor / resolver / analyzer / organizer 才可写 `Memory wiki/<库名>/` 内页面，organizer 另可整理根 `Memory wiki/_index.md` 与本库 `检索手册.md`；仍不动原文、`Memory notes/`、`MEMORY.md`、`Dreaming/` 与配置，也不碰其他库。lead 给每个建库角色的任务提示词必须写明机械标记 `AMS角色：<extractor|resolver|analyzer|organizer>；知识库：<库名>`，DSH `tools.guard` 据此套用核心纯策略并拒绝越权写入与 shell/代码工具；`schema.md` 对建库角色只读。
+- 建库角色写入：DSH 适配器注册专用工具 `ams_write`（`path` + 完整 `content`）；它按机械标记识别建库角色、用核心纯策略校验目标路径，再调用 `core.verifiedWriteFile` 原子写＋立即读回逐字校验，最多 3 轮，失败如实返回。建库角色的内置 `write`/`edit`/`apply_patch` 由 `tools.guard` 禁用并提示改用 `ams_write`。
 - 收尾由 `knowledge-finalize` 跑确定性 Python 正本 `core/bin/wiki_checks.py` 的 `sweep_stubs --scope <库名>` 再 `wiki_lint`（Node `ams.mjs sweep-stubs`/`lint-wiki` 是薄包装），全通过才 `completed`；任何一批 extractor 失败立即中止整个运行并如实报告未入库。
 - 已端到端验收（6 份虚构资料、2 批、完整角色链）：冲突标 `CONFLICT`、被取代数据保留并标「已取代」、跨批缺口经 resolver 带回出处、重复页合并留 `MOVED TO` 存根后全库改链再 `sweep-stubs`、文档内嵌的注入诱饵未执行。
 
@@ -147,9 +148,10 @@
 - 宿主路由（`lib/settings.mjs`，`webServer.register` exact 路由，要求同源头 `x-ams: 1`，否则 403）：
   - `GET /ams/config` → `{ok, data:{shared, host, paths, latestReport}}`；每次现读磁盘。
   - `POST /ams/config/shared` → 校验 `nightly_time` HH:MM、`budget_cap_cny` 正数、`dreaming_host` 非空 → 原子写 `ams/config.json`（只这三个字段）→ 返回新快照。
-  - `POST /ams/config/host` → 校验 `memoria_path` 非空（展开 `~`/`%USERPROFILE%`）、角色路由 `provider/model` 或留空（留空删除该角色=继承）、保留未知字段和已有 `pricing`、更新 `labels` → 原子写宿主配置 → 返回新快照。
+  - `POST /ams/config/host` → 校验 `memoria_path` 非空（展开 `~`/`%USERPROFILE%`）、更新 `labels`、保留未知字段与手写的 `models`（含 `pricing`）原样不动、忽略旧表单可能带的模型路由字段 → 原子写宿主配置 → 返回新快照（快照不含 `analyzerRoute`/`organizerRoute`/`models`）。
 - Client（`client.js`，`window.__ModuleLoader__.load({id:'ams', factory(require){...}})`）注册 `settings.section` 槽：`{name:'settings.section', id:'ams', order:50, label:()=>'AMS 记忆系统'}`；一个页面两张卡片（共享系统配置 / DSH 宿主配置）+ 最近报告行 + 刷新按钮；样式只用 `--dsw-alias-*` 主题 token，无外部依赖。
-- 生效时机：共享配置（时刻/预算/主理宿主）每次定时检查/工具运行/运行前都现读，立即生效；宿主配置的 `models` 每次 Dreaming 运行现读，立即生效；`memoria_path` 与 `labels` 由激活时读取，改了要重载插件/重启 DSH。`dreaming_host` 不是 `dsh` 时定时器不触发、`dreaming` 工具返回提示。
+- 设置页/接口不含模型配置项（主人 2026-12-30：不主动配置、不要显示配置界面/项；模型“智能配置”方案以后另定）：`GET /ams/config` 不再返回 `analyzerRoute`/`organizerRoute`/`models`；`POST /ams/config/host` 只校验/更新 `memoria_path` 与 `labels`，保留未知字段和**手写在文件里的 `models` 原样不动**；`client.js` 只显示共享系统配置、记忆目录、说话人标签。`lib/settings.mjs` 校验宿主输入时不再接受/改写模型路由字段。
+- 生效时机：共享配置（时刻/预算/主理宿主）每次定时检查/工具运行/运行前都现读，立即生效；宿主配置里手写的 `models` 仍由 Dreaming 引擎每次运行现读，立即生效（界面不显示）；`memoria_path` 与 `labels` 由激活时读取，改了要重载插件/重启 DSH。`dreaming_host` 不是 `dsh` 时定时器不触发、`dreaming` 工具返回提示。
 - 若在无 `webServer` 的组合（headless）：`ctx.inject(['webServer'], …)` 不触发，其余功能照常。
 
 ## 8. 怎么优化/改动
@@ -203,7 +205,7 @@ node --test core/test/core.test.mjs core/test/dreaming.test.mjs core/test/policy
 也可 `npm test`（仓库根 `package.json` 的 `scripts.test` 跑上面九个文件）。覆盖：
 
 - 核心：原子写＋读回＋遗留临时清理；乐观合并；`MEMORY.md` 200 行/25KB 上限与五种状态、后台自愈（保留上一版/恢复/确定性瘦身/绝不抛异常）；共享/宿主配置默认值与非法回退/报错；state 归一；选材（主会话、写过笔记的子会话、NOTES.md 不算、Dreaming 角色会话跳过、已整理、续写变长、失败排前、运行中、点名、点不到）；预算预估/实际费用；Python 确定性检查正本（`wiki_lint`/`sweep_stubs --scope`/`lint_notes` 直接运行、JSON、失败非零退出）；git 备份提交；报告撞名与字段；每晚窗口判断；Dreaming 全流程（成功、21 份两批顺序但 organizer 全轮只一次、个别 analyzer 失败与次夜重试、续写重入、organizer 非法 JSON/超限/失败与 `MEMORY.md` 回滚、预算运行前挡下、中途挡下、运行中跳过、点名）；纯权限策略；知识 wiki 状态机全部路径与 CLI。
-- 适配器：原文镜像（身份卡、说话人、时间、文字、工具调用/结果、排除系统注入/思考/草稿、附件拷贝与链接、模型变更、重复事件不重写、断点补写、子代理父号、附件缺失占位）；注入（正常、为空、缺失、超限都无异常提示、上一版兜底、空规则报错）；用量汇总；role runner（模型配置传递、caller 交付、用量、错误诊断、无服务、角色会话登记）；角色提示词注册表（挂 `ams:role` + `ctx.tools.restrict` 禁 shell/代码工具）；`tools.guard` 守门（主会话只写 notes、Dreaming/知识 wiki 角色策略、apply_patch 多路径、受限角色禁 shell/代码工具）；工具摘要；设置快照/校验/写盘/保留未知字段与单价。
+- 适配器：原文镜像（身份卡、说话人、时间、文字、工具调用/结果、排除系统注入/思考/草稿、附件拷贝与链接、模型变更、重复事件不重写、断点补写、子代理父号、附件缺失占位）；注入（正常、为空、缺失、超限都无异常提示、上一版兜底、空规则报错）；用量汇总；role runner（模型配置传递、caller 交付、用量、错误诊断、无服务、角色会话登记）；角色提示词注册表（挂 `ams:role` + `ctx.tools.restrict` 禁 shell/代码工具）；`tools.guard` 守门（主会话只写 notes、Dreaming/知识 wiki 角色策略、apply_patch 多路径、受限角色禁 shell/代码工具；知识 wiki 角色禁用内置写工具引导到 `ams_write`）；`ams_write` 专用写工具（权限校验 + 原子写 + 立即读回校验最多 3 轮）；工具摘要；设置快照/校验/写盘/保留手写 models、不暴露模型配置项。
 - 设计落实一致性（`core/test/conformance.test.mjs`）：逐项解析 `core/docs/落实对照表.md`，断言每行有落点/测试/实证、引用的文件和测试名真实存在；断言 analyzer/organizer 系统提示词覆盖参考件职责与 notes 可校验更新/合并重复（原文只读）、`usage.md` 写笔记与权限例外、四层模板结构、任务消息与角色规则分离、Dreaming 可改 notes 且原文逐字节保留、受保护层只兜底原文与 `MEMORY.md`、文档关键内容与边界。
 
 ### 可重跑的干净安装 / 迁移验证（不动真实记忆）
@@ -225,7 +227,7 @@ node --test core/test/core.test.mjs core/test/dreaming.test.mjs core/test/policy
 - 上限：200 行或 25KB（按 `25*1024=25600` 字节）先到为准；注入只取上限内内容（不加告警）；持久文件必须在上限内靠 organizer 同轮瘦身 + 引擎机械校验/回滚兜底；异常时后台自愈保留上一版可用索引。
 - 并发写：不设锁文件/全局锁；核心写用原子替换；提示词要求 analyzer 改前重读、写后读回、被覆盖合并两边再写回；核心 `optimisticEdit` 是同一规则的确定性实现与测试对象。
 - 「已结束」在 DSH 的操作定义：主会话不是 `running` 即视为已结束可整理；仍在跑跳过，下一轮再纳入。一个已整理会话后来续写了新内容（原文字节数变化）会自动重新待整理。
-- `lead` 由确定性代码担任（不读记录不改记忆只编排；这是成品现状，原设计里的 lead 是角色名，主人 2026-12-30 对「lead 不是确定性代码」的印象与原文/现状有出入，是否改由模型担任并“智能配置模型”待主人后续拍板）；analyzer/organizer 是 DSH 子代理；模型选择走宿主 `models`，未配则继承；主人不希望主动配置/显示模型配置项，但本轮不删已有能力、不改 UI。子代理运行完会从 live sessions 表移除，所以真实 token 用量由适配器在 `session/event` 事件流里按会话累计（`createUsageTracker`），runRole 结束时按 childId 取走；live 会话日志只作兜底。
+- `lead` 由确定性代码担任（不读记录不改记忆只编排；这是成品现状，原设计里的 lead 是角色名，主人 2026-12-30 对「lead 不是确定性代码」的印象与原文/现状有出入，是否改由模型担任并“智能配置模型”待主人后续拍板）；analyzer/organizer 是 DSH 子代理；模型选择走宿主 `models`，未配则继承；主人不希望主动配置/显示模型配置项——设置页/接口已不显示、不暴露、不改写模型配置项，手写配置文件里的 `models` 原样保留并被引擎读取。子代理运行完会从 live sessions 表移除，真实 token 用量由适配器在 `session/event` 事件流里按会话累计（`createUsageTracker`，全局监听），runRole 结束时按 childId 取走，并以启动时保留的子代理会话对象快照兜底（K-01 修复）。
 - 费用为估算：单价可用 `models.<role>.pricing` 配；未配默认 4/16 元每百万 token；预算是硬闸（预估超封顶不跑；中途超封顶停剩余批）。
 - 每晚只认当晚 10 分钟窗口、不补跑；手动不受时间限制；两者共用同一套选材与失败重试。
 - 原文镜像零模型调用；子代理会话也镜像以还原调用树；Dreaming 自己的角色子代理会话登记进 `Dreaming/role-sessions.json` 后永远不参与选材；普通子会话只有写过笔记（有笔记 `来源会话：<会话号>` 标注）才参与选材。

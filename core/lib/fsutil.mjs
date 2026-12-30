@@ -50,6 +50,30 @@ export function appendText(file, text, encoding = 'utf8') {
   appendFileSync(file, text, { encoding })
 }
 
+// 写完读回校验，最多 3 轮（知识 wiki 建库角色写入用；原设计 L75）。
+// 每轮都是完整的原子写 + 读回逐字比对；3 轮都不过则返回失败，不伪造成功。
+export function verifiedWriteFile(file, content, options = {}) {
+  const limit = Math.max(1, Math.min(3, Number(options.maxAttempts ?? 3) || 3))
+  const writeImpl = typeof options.writeImpl === 'function' ? options.writeImpl : atomicWriteFile
+  const errors = []
+  for (let attempt = 1; attempt <= limit; attempt++) {
+    try {
+      writeImpl(file, content)
+      let back
+      try {
+        back = readFileSync(file, 'utf8')
+      } catch (error) {
+        throw new Error(`读回失败：${error?.message ?? error}`)
+      }
+      if (back === content) return { ok: true, attempts: attempt, path: file }
+      throw new Error('读回内容与写入内容不一致')
+    } catch (error) {
+      errors.push(`第 ${attempt} 轮：${error?.message ?? error}`)
+    }
+  }
+  return { ok: false, attempts: limit, path: file, error: errors.join('；') }
+}
+
 export function readTextIfExists(file) {
   try {
     return readFileSync(file, 'utf8')

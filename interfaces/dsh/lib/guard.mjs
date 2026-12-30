@@ -121,7 +121,62 @@ export function createMemoryGuard({ core, memoriaDir, ctx, rolePrompts, knowledg
       const verdict = policy.checkPath(target)
       if (!verdict.allowed) return `AMS 权限拒绝：${verdict.reason}`
     }
+    // 知识 wiki 建库角色：先过路径策略，再禁用内置写工具，统一改用 ams_write（写后读回校验最多三轮）。
+    if (identity.role.startsWith('knowledge-')) {
+      return `AMS 权限：知识 wiki 建库角色 ${identity.role} 禁止使用内置 ${name}；请改用 ams_write 工具写入（每次写完读回校验，最多 3 轮）。`
+    }
     return undefined
+  }
+}
+
+// 知识 wiki 建库角色专用写工具：宿主内置 write/edit/apply_patch 已被守门禁用，
+// 所有写入走这里 → 校验角色权限与目标路径 → 原子写 + 读回校验最多 3 轮。
+export function createKnowledgeWriteTool({ ctx, core, memoriaDir, rolePrompts, knowledgeRoles, logError = () => {} }) {
+  return {
+    name: 'ams_write',
+    host: 'independent',
+    description: 'AMS 知识 wiki 建库角色专用写入工具：只允许本库建库角色写权限内文件；每次调用会原子写入并立即读回校验，最多 3 轮，失败如实返回。其他角色不可用。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '目标文件路径（绝对路径或相对当前工作目录）' },
+        content: { type: 'string', description: '要写入的完整文件内容（UTF-8）' },
+      },
+      required: ['path', 'content'],
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
+    },
+    async execute(args, exec) {
+      try {
+        const agent = exec?.agent ?? null
+        const identity = detectAgentRole({ agent, ctx, core, rolePrompts, knowledgeRoles })
+        if (!String(identity.role).startsWith('knowledge-')) {
+          return `AMS 权限：ams_write 只允许知识 wiki 建库角色使用（当前角色 ${identity.role}）。`
+        }
+        const rawPath = String(args?.path ?? '').trim()
+        const content = args?.content
+        if (!rawPath) return 'ams_write 失败：缺少 path。'
+        if (typeof content !== 'string') return 'ams_write 失败：content 必须是字符串。'
+        let policy
+        try {
+          policy = core.createWritePolicy({ memoriaDir, role: identity.role, library: identity.library })
+        } catch (error) {
+          return `AMS 权限策略不可用，拒绝写入：${error?.message ?? error}`
+        }
+        const baseDir = sessionBaseDir(agent, ctx)
+        const target = isAbsolute(rawPath) ? resolve(rawPath) : resolve(baseDir, rawPath)
+        const verdict = policy.checkPath(target)
+        if (!verdict.allowed) return `AMS 权限拒绝：${verdict.reason}`
+        const result = core.verifiedWriteFile(target, content, { maxAttempts: 3 })
+        if (!result.ok) return `AMS 写入失败（已尝试 ${result.attempts} 轮，每轮写完读回校验）：${result.error}`
+        return `已写入并读回校验通过（第 ${result.attempts} 轮）：${target}`
+      } catch (error) {
+        logError(`AMS ams_write 执行出错：${error?.message ?? error}`)
+        return `AMS 写入失败：${error?.message ?? error}`
+      }
+    },
   }
 }
 

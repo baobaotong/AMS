@@ -20,7 +20,7 @@ import { buildHostNote, buildMemorySection, SECTION_NAME, SECTION_ORDER } from '
 import { createMirror } from './lib/mirror.mjs'
 import { createRolePromptRegistry, createRoleRunner, createUsageTracker } from './lib/dreaming-host.mjs'
 import { registerAmsRoutes } from './lib/settings.mjs'
-import { createMemoryGuard, restrictSubagentTools } from './lib/guard.mjs'
+import { createMemoryGuard, createKnowledgeWriteTool, restrictSubagentTools } from './lib/guard.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -298,6 +298,9 @@ export function apply(ctx) {
     const guard = createMemoryGuard({ core, memoriaDir, ctx, rolePrompts, knowledgeRoles })
     ctx.effect(() => ctx.tools.guard(guard))
   }
+  // 知识 wiki 建库角色专用写工具：写完立即读回校验最多 3 轮（V-30）。
+  const knowledgeWriteTool = createKnowledgeWriteTool({ ctx, core, memoriaDir, rolePrompts, knowledgeRoles, logError })
+  ctx.effect(() => ctx.tools.register(knowledgeWriteTool))
 
   const sectionText = () => {
     try {
@@ -384,7 +387,7 @@ export function apply(ctx) {
     } catch {
       // 用量统计失败不拖垮原文镜像
     }
-  })
+  }, { global: true })
 
   // 热重载不会给已存在的会话发 agent/created，补挂一次。
   try {

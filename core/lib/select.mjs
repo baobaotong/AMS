@@ -80,6 +80,7 @@ export function selectPending({ memoriaDir, state, liveRunningIds = new Set(), o
     const byName = new Map(raws.map((r) => [r.name, r]))
     const selected = []
     const missing = []
+    const skippedRunning = []
     const seen = new Set()
     for (const rawWanted of onlySessions) {
       const wanted = String(rawWanted ?? '').trim()
@@ -92,9 +93,13 @@ export function selectPending({ memoriaDir, state, liveRunningIds = new Set(), o
       }
       if (seen.has(rec.file)) continue
       seen.add(rec.file)
+      if (liveRunningIds?.has(rec.sessionId)) {
+        skippedRunning.push(rec)
+        continue
+      }
       selected.push(rec)
     }
-    return { selected, skippedRunning: [], missing }
+    return { selected, skippedRunning: skippedRunning.map((r) => r.name), missing }
   }
   const noteSessions = noteSourceSessions(memoriaDir)
   const roleSessions = new Set(readRoleSessions(memoriaDir).map((entry) => entry.sessionId))

@@ -46,7 +46,7 @@ export function createUsageTracker() {
       if (!session || !event || event.type !== 'assistant/message') return
       const data = event.data ?? {}
       const entry = ensure(String(session.id))
-      const u = data.usage
+      const u = data.usage ?? data.message?.usage
       if (u) {
         for (const key of Object.keys(entry.usage)) entry.usage[key] += Number(u[key] ?? 0) || 0
       }
@@ -224,13 +224,18 @@ export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usa
         delivery: 'caller',
         ...(Object.keys(agentOptions).length > 0 ? { agentOptions } : {}),
       }, controller.signal)
-      if (rolePrompts) {
-        try {
-          const childAgent = ctx.get?.('agents')?.get?.(activation.childId)
-          if (childAgent) rolePrompts.attach(childAgent)
-        } catch {
-          // 系统提示词在 agent/created 时已挂；这里只是补挂保险
+      // 保留子代理会话对象引用：即使全局事件流没送达/子代理 settle 后已从 live 表移除，
+      // 仍能在结束时从该对象的快照里读回真实 token 与模型（修复夜间/无会话锚点时用量记 0 的兜底）。
+      let childSessionRef = null
+      try {
+        const childAgent = ctx.get?.('agents')?.get?.(activation.childId)
+        if (childAgent) {
+          childSessionRef = childAgent.session ?? null
+          if (rolePrompts) rolePrompts.attach(childAgent)
         }
+        if (!childSessionRef) childSessionRef = ctx.get?.('sessions')?.get?.(activation.childId) ?? null
+      } catch {
+        childSessionRef = null
       }
       // 登记 Dreaming 自己的角色子代理会话：选材永远跳过，防止 Dreaming 整理自己造成自循环。
       if (onRoleSession && activation?.childId) {
@@ -249,7 +254,7 @@ export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usa
       }
       // 优先用事件流累计器（子代理 settle 后可能已不在 live 表里）；再退回 live 会话日志。
       const tracked = usageTracker?.take?.(activation.childId) ?? null
-      const childSession = ctx.get?.('sessions')?.get?.(activation.childId) ?? ctx.get?.('agents')?.get?.(activation.childId)?.session ?? null
+      const childSession = ctx.get?.('sessions')?.get?.(activation.childId) ?? ctx.get?.('agents')?.get?.(activation.childId)?.session ?? childSessionRef
       const usageInfo = collectUsageFromSession(childSession)
       const trackedTotal = tracked ? Object.values(tracked.usage).reduce((a, b) => a + b, 0) : 0
       const liveTotal = Object.values(usageInfo.usage).reduce((a, b) => a + b, 0)

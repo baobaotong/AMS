@@ -133,6 +133,7 @@ test('干净目录安装验收：注入规则与 MEMORY.md、MEMORY 缺失后台
       const cleanup = apply(fake.ctx)
     try {
       assert.equal(fake.tools.some((tool) => tool.name === 'dreaming'), true)
+      assert.equal(fake.tools.some((tool) => tool.name === 'ams_write'), true)
       // 权限守门已注册：普通会话写 notes 放行，写 wiki 拒绝
       assert.equal(fake.guards.length, 1)
       assert.equal(fake.guards[0]({ name: 'write', agent: fake.state.agents[0] ?? { id: 'session-clean-1', session: { id: 'session-clean-1', header: { cwd: memoriaDir } } }, arguments: { file_path: join(memoriaDir, 'Memory notes', 'a.md') } }), undefined)

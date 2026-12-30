@@ -7,7 +7,7 @@ import { createMirror, formatLocalTime, safeFileName } from '../lib/mirror.mjs'
 import { buildMemorySection, buildHostNote } from '../lib/inject.mjs'
 import { collectUsageFromSession, createRolePromptRegistry, createRoleRunner, createUsageTracker } from '../lib/dreaming-host.mjs'
 import { createDreamingTool, formatDreamingSummary, loadCore } from '../index.js'
-import { createMemoryGuard, extractWriteTargets, restrictSubagentTools } from '../lib/guard.mjs'
+import { createMemoryGuard, createKnowledgeWriteTool, extractWriteTargets, restrictSubagentTools } from '../lib/guard.mjs'
 import { makeTemp, makeMemoria } from '../../../core/test/helpers.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -230,6 +230,41 @@ test('用量事件流累计器：子代理 settle 后 live 会话已移除也能
   assert.deepEqual(out.usage, { inputTokens: 105, outputTokens: 26, cacheReadTokens: 30, cacheWriteTokens: 0, reasoningTokens: 0 })
   assert.equal(out.model, 'p/m')
   assert.equal(tracker.peek('child-x'), null) // take 之后清掉
+})
+
+test('用量兜底：全局事件未累计时，从启动时保留的子代理会话对象读回真实 token 与模型（夜间无会话锚点）', async () => {
+  const tracker = createUsageTracker()
+  const childSession = fakeSession({ id: 'child-y', events: [
+    ev(1, 'assistant/message', { message: { source: { provider: 'deepseek-account', model: 'deepseek-flash' } }, usage: { inputTokens: 300, outputTokens: 50, cacheReadTokens: 120 } }),
+  ] })
+  const live = new Map([['child-y', childSession]])
+  const ctx = {
+    get(service) {
+      if (service === 'subagents') {
+        return {
+          async startActivation() {
+            return {
+              childId: 'child-y',
+              name: 'agent-2',
+              async dispose() {
+                // 模拟 settle 后子代理立刻从 live agents/sessions 表移除
+                live.clear()
+              },
+              result: Promise.resolve({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }),
+            }
+          },
+        }
+      }
+      if (service === 'agents') return { get: (id) => (live.has(id) ? { id, session: live.get(id) } : undefined) }
+      if (service === 'sessions') return { get: (id) => live.get(id) }
+      return undefined
+    },
+  }
+  const runRole = createRoleRunner({ ctx, anchor: { id: 'anchor-night' }, models: {}, usageTracker: tracker })
+  const out = await runRole('analyzer', 'x', { recordFile: 'night.md' })
+  assert.equal(out.ok, true)
+  assert.deepEqual(out.usage, { inputTokens: 300, outputTokens: 50, cacheReadTokens: 120, cacheWriteTokens: 0, reasoningTokens: 0 })
+  assert.equal(out.model, 'deepseek-account/deepseek-flash')
 })
 
 test('role runner：按角色传模型配置、caller 交付、读回子代理用量；失败如实返回', async () => {
@@ -524,7 +559,10 @@ test('权限守门 tools.guard：普通会话记忆实例内只许写 Memory not
         snapshotEvents: () => [{ type: 'user/message', data: { content: [{ type: 'text', text: 'AMS角色：extractor；知识库：法律库\n请抽取本批资料' }] } }],
       },
     }
-    assert.equal(guard({ name: 'write', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '法律库', '合同.md') } }), undefined)
+    // 知识 wiki 建库角色禁用内置 write/edit/apply_patch，必须走专用 ams_write（写完读回校验最多三轮）
+    assert.match(guard({ name: 'write', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '法律库', '合同.md') } }), /ams_write/)
+    assert.match(guard({ name: 'edit', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '法律库', '合同.md') } }), /ams_write/)
+    assert.match(guard({ name: 'apply_patch', agent: kbAgent, arguments: { input: '*** Begin Patch\n*** Update File: Memory wiki/法律库/合同.md\n@@\n-a\n+b\n*** End Patch' } }), /ams_write/)
     assert.match(guard({ name: 'write', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '法律库', 'schema.md') } }), /只读/)
     assert.match(guard({ name: 'write', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '其他库', 'a.md') } }), /AMS 权限拒绝/)
     assert.match(guard({ name: 'write', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '_index.md') } }), /AMS 权限拒绝/)
@@ -540,6 +578,40 @@ test('权限守门 tools.guard：普通会话记忆实例内只许写 Memory not
     // apply_patch 路径提取
     const targets = extractWriteTargets('apply_patch', { input: '*** Begin Patch\n*** Update File: Memory notes/a.md\n*** Move to: Memory wiki/b.md\n*** Delete File: X.md\n*** End Patch' }, memoriaDir)
     assert.deepEqual(targets, [join(memoriaDir, 'Memory notes', 'a.md'), join(memoriaDir, 'Memory wiki', 'b.md'), join(memoriaDir, 'X.md')])
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('知识 wiki 写入工具 ams_write：只允许建库角色写权限内页面，写完立即读回校验（最多 3 轮），失败如实返回', async () => {
+  const t = makeMemoria()
+  try {
+    const memoriaDir = t.memoriaDir
+    mkdirSync(join(memoriaDir, 'Memory wiki', '法律库'), { recursive: true })
+    writeFileSync(join(memoriaDir, 'Memory wiki', '法律库', 'schema.md'), '# schema\n', 'utf8')
+    const knowledgeRoles = new Map([['kb-1', { role: 'knowledge-extractor', library: '法律库' }]])
+    const rolePrompts = { policyFor: () => null }
+    const ctx = { get: (service) => (service === 'workingDirectory' ? { get: () => memoriaDir } : undefined) }
+    const tool = createKnowledgeWriteTool({ ctx, core, memoriaDir, rolePrompts, knowledgeRoles })
+    const kbAgent = { id: 'kb-1', session: { id: 'kb-1', header: { cwd: memoriaDir }, snapshotEvents: () => [] } }
+    const mainAgent = { id: 'main-1', session: { id: 'main-1', header: { cwd: memoriaDir }, snapshotEvents: () => [] } }
+    // 普通会话不可用
+    assert.match(await tool.execute({ path: join(memoriaDir, 'Memory notes', 'a.md'), content: 'x' }, { agent: mainAgent }), /只允许知识 wiki 建库角色/)
+    // 本库页面：原子写入并立即读回校验通过
+    const target = join(memoriaDir, 'Memory wiki', '法律库', '合同.md')
+    const ok = await tool.execute({ path: target, content: '# 合同\n\n事实\n' }, { agent: kbAgent })
+    assert.match(ok, /已写入并读回校验通过（第 1 轮）/)
+    assert.equal(readFileSync(target, 'utf8'), '# 合同\n\n事实\n')
+    // 相对路径按会话工作目录解析
+    const rel = await tool.execute({ path: join('Memory wiki', '法律库', '相对.md'), content: '相对内容\n' }, { agent: kbAgent })
+    assert.match(rel, /已写入并读回校验通过/)
+    assert.equal(readFileSync(join(memoriaDir, 'Memory wiki', '法律库', '相对.md'), 'utf8'), '相对内容\n')
+    // 越权：schema 只读、其他库拒绝、实例外拒绝、缺参/非字符串拒绝
+    assert.match(await tool.execute({ path: join(memoriaDir, 'Memory wiki', '法律库', 'schema.md'), content: '坏' }, { agent: kbAgent }), /AMS 权限拒绝/)
+    assert.match(await tool.execute({ path: join(memoriaDir, 'Memory wiki', '其他库', 'a.md'), content: 'x' }, { agent: kbAgent }), /AMS 权限拒绝/)
+    assert.match(await tool.execute({ path: join(memoriaDir, '..', 'outside.md'), content: 'x' }, { agent: kbAgent }), /AMS 权限拒绝/)
+    assert.match(await tool.execute({ path: '', content: 'x' }, { agent: kbAgent }), /缺少 path/)
+    assert.match(await tool.execute({ path: target, content: 123 }, { agent: kbAgent }), /content 必须是字符串/)
   } finally {
     t.cleanup()
   }

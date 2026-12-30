@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+
 // DSH 适配器：装配注入系统提示词的 AMS 段落（核心规则 + 宿主接口 + MEMORY.md 内容）。
 // 隐蔽性口径（主人确认 2026-12-30）：MEMORY.md 异常不在提示词/用户面前显示告警或“已截断”字样，
 // 由后台自愈（core.selfHealMemory）保留上一版可用索引/瘦身恢复；这里只负责总是给出能用的索引内容或安静省略。
@@ -30,9 +32,11 @@ export function buildMemorySection({ coreDir, core, memoriaDir, rulesTemplate, h
   return parts.join('\n\n')
 }
 
-export function buildHostNote(memoriaDir) {
-  return [
+export function buildHostNote(memoriaDir, amsDir = '') {
+  const lines = [
     `宿主接口（DSH）：记忆目录是 \`${memoriaDir}\`；检索用 DSH 自带的 \`read\` / \`grep\` / \`glob\`；`,
     '用户说「整理一下记忆」时调用 `dreaming` 工具（不点名就不传参数，没有待整理就简短回没有新会话）。',
-  ].join('')
+  ]
+  if (amsDir) lines.push(`公共核心目录是 \`${amsDir}\`；用户主动发起知识 wiki 建库时，先读建库指南 \`${join(amsDir, 'prompts', 'knowledge-wiki.md')}\`。`)
+  return lines.join('')
 }

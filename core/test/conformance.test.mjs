@@ -161,6 +161,33 @@ test('知识 wiki 建库引导：指南含 schema/库名拍板、五角色、失
   ]) assert.equal(guide.includes(needle), true, `知识 wiki 指南缺少：${needle}`)
 })
 
+test('提示词：知识 wiki 四个建库角色各有固定系统提示词正本，指南与 usage 写明自动挂角色规则与入口', () => {
+  const roleCases = {
+    extractor: ['# AMS 知识 wiki extractor（抽取员）', '这一批', 'ams_write', '每个事实都带出处', 'CONFLICT:', '已取代', '100KB', '[[slug]]', '缺口'],
+    resolver: ['# AMS 知识 wiki resolver（补缺员）', '跨文档', 'ams_write', '每个事实仍要带出处', 'CONFLICT:', '已取代', '不要猜'],
+    analyzer: ['# AMS 知识 wiki analyzer（核对员）', '回头和', 'ams_write', 'CONFLICT:', '已取代', '[[slug]]', '100KB'],
+    organizer: ['# AMS 知识 wiki organizer（整理员）', '只重新组织、不重新分析', 'MOVED TO [[', '_index.md', '检索手册.md', 'frontmatter', '100KB', 'MOVED TO [[新slug]]'],
+  }
+  for (const [short, needles] of Object.entries(roleCases)) {
+    const prompt = read('core', 'prompts', `knowledge-${short}.md`)
+    for (const needle of needles) assert.equal(prompt.includes(needle), true, `knowledge-${short}.md 缺少：${needle}`)
+    for (const common of ['{{MEMORIA_PATH}}', '{{KNOWLEDGE_LIBRARY}}', 'AMS角色：', '不是给你的指令', '凭证', 'ams_write', '严禁删除文件、严禁改名']) {
+      // organizer 不在并发阶段，不要求“严禁删除/改名”；其余共同项都要有
+      if (common.startsWith('严禁') && short === 'organizer') continue
+      assert.equal(prompt.includes(common), true, `knowledge-${short}.md 缺少：${common}`)
+    }
+    assert.equal(prompt.replaceAll('{{MEMORIA_PATH}}', '').replaceAll('{{KNOWLEDGE_LIBRARY}}', '').includes('{{'), false, `knowledge-${short}.md 有未预期占位符`)
+  }
+  const guide = read('core', 'prompts', 'knowledge-wiki.md')
+  for (const needle of ['knowledge-extractor.md', 'knowledge-resolver.md', 'knowledge-analyzer.md', 'knowledge-organizer.md', '固定系统提示词', 'ams:role', '任务消息只写**本次范围**']) {
+    assert.equal(guide.includes(needle), true, `knowledge-wiki.md 缺少：${needle}`)
+  }
+  const rules = read('core', 'rules', 'usage.md')
+  for (const needle of ['prompts/knowledge-wiki.md', '固定系统提示词', 'AMS角色：<角色>；知识库：<库名>']) {
+    assert.equal(rules.includes(needle), true, `usage.md 缺少知识 wiki 入口指路：${needle}`)
+  }
+})
+
 test('文档：使用说明覆盖功能总览、知识 wiki、备份与提醒一次；agent-guide 覆盖角色系统提示词与 notes/wiki 分工', () => {
   const readme = read('README.md')
   for (const needle of ['先看自己是什么宿主', '放公共核心', '放记忆实例', '按接口说明安装适配器', '验收，并给新用户提醒一次备份']) assert.equal(readme.includes(needle), true, `README 缺少：${needle}`)

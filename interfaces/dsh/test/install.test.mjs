@@ -14,7 +14,7 @@ import { makeTemp, coreDir, templateDir } from '../../../core/test/helpers.mjs'
 const dshDir = fileURLToPath(new URL('..', import.meta.url))
 
 function fakeAgent(id, session) {
-  const captured = {}
+  const captured = { sections: [] }
   const agent = {
     id,
     session,
@@ -23,8 +23,11 @@ function fakeAgent(id, session) {
     ctx: {
       systemPrompt: {
         section(definition) {
+          const record = { definition, disposed: false }
+          captured.sections.push(record)
           captured.section = definition
           return () => {
+            record.disposed = true
             captured.disposed = true
           }
         },
@@ -32,15 +35,21 @@ function fakeAgent(id, session) {
       effect(fn) {
         return fn()
       },
+      tools: {
+        restrict(filter) {
+          ;(captured.restricts ??= []).push(filter)
+          return () => {}
+        },
+      },
     },
   }
   return { agent, captured }
 }
 
-function fakeSession(id, events = []) {
+function fakeSession(id, events = [], header = {}) {
   return {
     id,
-    header: { id, createdAt: Date.UTC(2026, 11, 30, 2, 0, 0), cwd: 'C:\\fake-work' },
+    header: { id, createdAt: Date.UTC(2026, 11, 30, 2, 0, 0), cwd: 'C:\\fake-work', ...header },
     snapshotEvents: () => events,
   }
 }
@@ -189,6 +198,86 @@ test('干净目录安装验收：注入规则与 MEMORY.md、MEMORY 缺失后台
     // 宿主配置坏 JSON → 激活失败
     writeFileSync(join(dshHome, 'ams', 'config.json'), '{oops', 'utf8')
     assert.throws(() => apply(fakeContext().ctx), /宿主配置错误|不是合法 JSON/)
+  } finally {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    t.cleanup()
+  }
+})
+
+test('C-02 注入隔离：知识 wiki 角色子代理只挂固定 ams:role 提示词并撤掉通用 ams:memory；普通主会话/无标记子代理不受影响', async () => {
+  const t = makeTemp('ams-c02-roles-')
+  const savedEnv = { AMS_HOME: process.env.AMS_HOME, DSH_HOME: process.env.DSH_HOME, DSH_PROFILE: process.env.DSH_PROFILE }
+  try {
+    const home = join(t.dir, 'home')
+    const { amsDir, memoriaDir, dshHome } = installClean(home)
+    process.env.AMS_HOME = amsDir
+    process.env.DSH_HOME = dshHome
+    process.env.DSH_PROFILE = 'desktop'
+    mkdirSync(join(memoriaDir, 'Memory wiki', '法律库'), { recursive: true })
+    writeFileSync(join(memoriaDir, 'Memory wiki', '法律库', 'schema.md'), '# schema\n', 'utf8')
+    const fake = fakeContext()
+    const cleanup = apply(fake.ctx)
+    try {
+      // 普通主会话：只有通用 ams:memory 段
+      const mainSession = fakeSession('session-c02-main')
+      const { agent: mainAgent, captured: mainCap } = fakeAgent('session-c02-main', mainSession)
+      fake.state.agents.push(mainAgent)
+      fake.state.sessions.push(mainSession)
+      fake.emit('agent/created', { agent: mainAgent })
+      assert.deepEqual(mainCap.sections.map((s) => s.definition.name), ['ams:memory'])
+      const mainText = mainCap.section.text()
+      assert.equal(mainText.includes('knowledge-wiki.md'), true, '主会话宿主说明应指路知识 wiki 建库指南')
+      assert.equal(mainText.includes(join(amsDir, 'prompts', 'knowledge-wiki.md')), true)
+      // 知识 wiki 角色子代理：创建时任务消息还没进箱 → 任务消息入箱事件（首次组装提示词前）识别角色并切换
+      const kbSession = fakeSession('kb-child-1', [], { origin: 'subagent', parentSession: 'session-c02-main' })
+      const { agent: kbAgent, captured: kbCap } = fakeAgent('kb-child-1', kbSession)
+      fake.state.agents.push(kbAgent)
+      fake.state.sessions.push(kbSession)
+      fake.emit('agent/created', { agent: kbAgent })
+      assert.deepEqual(kbCap.sections.map((s) => s.definition.name), ['ams:memory'])
+      const task = 'AMS角色：extractor；知识库：法律库\n本次范围：抽取第 1 批资料。'
+      fake.emit('agent/inbox/inserted', { agent: kbAgent, message: { role: 'user', content: [{ type: 'text', text: task }] } })
+      const names = kbCap.sections.map((s) => s.definition.name)
+      assert.deepEqual(names, ['ams:memory', 'ams:role'])
+      assert.equal(kbCap.sections[0].disposed, true, '误挂的通用 ams:memory 段必须撤掉')
+      const roleDef = kbCap.sections[1].definition
+      assert.equal(roleDef.order, 1050)
+      const roleText = roleDef.text()
+      assert.equal(roleText.includes('# AMS 知识 wiki extractor（抽取员）'), true)
+      assert.equal(roleText.includes('Memory wiki/法律库/'), true)
+      assert.equal(roleText.includes(memoriaDir), true)
+      assert.equal(roleText.includes('长期记忆（AMS）'), false, '角色子代理不应再拿普通会话 usage')
+      assert.equal(roleText.includes('当前记忆索引（MEMORY.md）'), false, '角色子代理不应拿 MEMORY.md')
+      assert.equal(roleText.includes('{{'), false, '占位符应全部填好')
+      assert.equal(kbCap.restricts?.length, 1)
+      assert.equal(kbCap.restricts[0].deny.includes('pwsh'), true)
+      // 守门与 ams_write：按识别到的角色/库名授权
+      const targetPage = join(memoriaDir, 'Memory wiki', '法律库', '合同.md')
+      assert.match(fake.guards[0]({ name: 'write', agent: kbAgent, arguments: { file_path: targetPage } }), /ams_write/)
+      assert.match(fake.guards[0]({ name: 'pwsh', agent: kbAgent, arguments: {} }), /受限角色 knowledge-extractor 禁止/)
+      const writeTool = fake.tools.find((tool) => tool.name === 'ams_write')
+      const written = await writeTool.execute({ path: targetPage, content: '# 合同\n\n事实与出处\n' }, { agent: kbAgent })
+      assert.match(written, /已写入并读回校验通过（第 1 轮）/)
+      assert.equal(readFileSync(targetPage, 'utf8'), '# 合同\n\n事实与出处\n')
+      // 无标记的普通子代理：仍只有 ams:memory，不挂角色规则
+      const ordSession = fakeSession('ord-child-1', [], { origin: 'subagent', parentSession: 'session-c02-main' })
+      const { agent: ordAgent, captured: ordCap } = fakeAgent('ord-child-1', ordSession)
+      fake.state.agents.push(ordAgent)
+      fake.state.sessions.push(ordSession)
+      fake.emit('agent/created', { agent: ordAgent })
+      fake.emit('agent/inbox/inserted', { agent: ordAgent, message: { role: 'user', content: [{ type: 'text', text: '普通子代理任务，没有角色标记。' }] } })
+      assert.deepEqual(ordCap.sections.map((s) => s.definition.name), ['ams:memory'])
+      assert.equal(fake.guards[0]({ name: 'write', agent: ordAgent, arguments: { file_path: join(memoriaDir, 'Memory notes', 'a.md') } }), undefined)
+      assert.match(fake.guards[0]({ name: 'write', agent: ordAgent, arguments: { file_path: targetPage } }), /AMS 权限拒绝/)
+      // 子代理结束后释放角色段
+      fake.emit('agent/disposed', { agent: kbAgent })
+      assert.equal(kbCap.sections[1].disposed, true)
+    } finally {
+      cleanup()
+    }
   } finally {
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key]

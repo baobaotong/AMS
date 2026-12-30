@@ -20,7 +20,7 @@ import { buildHostNote, buildMemorySection, SECTION_NAME, SECTION_ORDER } from '
 import { createMirror } from './lib/mirror.mjs'
 import { createRolePromptRegistry, createRoleRunner, createUsageTracker } from './lib/dreaming-host.mjs'
 import { registerAmsRoutes } from './lib/settings.mjs'
-import { createMemoryGuard, createKnowledgeWriteTool, restrictSubagentTools, detectAgentRole } from './lib/guard.mjs'
+import { createMemoryGuard, createKnowledgeWriteTool, restrictSubagentTools, detectAgentRole, readAgentText, messageText } from './lib/guard.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -319,7 +319,7 @@ export function apply(ctx) {
         core,
         memoriaDir,
         rulesTemplate: rulesText(),
-        hostNote: buildHostNote(memoriaDir),
+        hostNote: buildHostNote(memoriaDir, amsDir),
       })
       return section
     } catch (error) {
@@ -331,6 +331,79 @@ export function apply(ctx) {
 
   const mounted = new Map()
   const restrictions = new Map()
+  const knowledgePromptRoles = new Set(['extractor', 'resolver', 'analyzer', 'organizer'])
+  function loadKnowledgeRolePrompt(role, library) {
+    const short = String(role ?? '').replace(/^knowledge-/, '')
+    if (!knowledgePromptRoles.has(short)) return ''
+    const file = join(amsDir, 'prompts', `knowledge-${short}.md`)
+    try {
+      const raw = readFileSync(file, 'utf8')
+      if (!raw.trim()) {
+        logError(`AMS 知识 wiki 角色提示词为空：${file}`)
+        return ''
+      }
+      return raw.replaceAll('{{MEMORIA_PATH}}', memoriaDir).replaceAll('{{KNOWLEDGE_LIBRARY}}', String(library ?? '')).trim()
+    } catch (error) {
+      logError(`AMS 知识 wiki 角色提示词缺失或不可读：${file}（${error?.message ?? error}）`)
+      return ''
+    }
+  }
+  // 知识 wiki 角色子代理：从任务消息的机械标记识别角色与库名，挂固定角色系统提示词（ams:role）并撤掉误挂的通用记忆段。
+  // 由 agent/inbox/inserted（任务消息入箱、首次组装提示词之前）或 session/event（兜底）触发；主会话与普通无标记子代理不受影响。
+  const activateKnowledgeRole = (agent, explicitText = '') => {
+    if (!agent) return false
+    if (agent.session?.header?.origin !== 'subagent') return false
+    let identity = { role: 'session', library: null, restricted: false }
+    try {
+      identity = detectAgentRole({ agent, ctx, core, rolePrompts, knowledgeRoles })
+    } catch {
+      // ignore
+    }
+    let marker = null
+    try {
+      marker = core.parseKnowledgeRoleMarker?.(explicitText || readAgentText(agent, ctx)) ?? null
+    } catch {
+      marker = null
+    }
+    const role = marker?.role ?? (String(identity.role).startsWith('knowledge-') ? identity.role : '')
+    const library = marker?.library ?? identity.library ?? ''
+    if (!role || !String(role).startsWith('knowledge-')) return false
+    const key = String(agent.session?.id ?? agent.id ?? '')
+    const guardKey = String(agent.id ?? key)
+    knowledgeRoles.set(guardKey, { role, library })
+    if (key !== guardKey) knowledgeRoles.set(key, { role, library })
+    // 角色子代理只挂角色系统提示词：若创建时任务消息还没到而误挂了通用 ams:memory 段，这里撤掉。
+    const disposeMemory = mounted.get(guardKey)
+    if (typeof disposeMemory === 'function') {
+      try { disposeMemory() } catch { /* ignore */ }
+      mounted.delete(guardKey)
+    }
+    const existing = rolePrompts.policyFor(agent)
+    if (existing && (existing.role !== role || existing.library !== library)) {
+      try { rolePrompts.release(key) } catch { /* ignore */ }
+    }
+    const same = existing && existing.role === role && existing.library === library
+    if (!same) {
+      const text = loadKnowledgeRolePrompt(role, library)
+      if (text) {
+        rolePrompts.reserve(key, text, { role, library, restricted: true })
+        try {
+          rolePrompts.attach(agent)
+        } catch (error) {
+          logWarn(`AMS：挂接知识 wiki 角色提示词失败：${error?.message ?? error}`)
+        }
+      }
+    }
+    if (!restrictions.has(guardKey) && !rolePrompts.policyFor(agent)) {
+      try {
+        const dispose = restrictSubagentTools({ agent, ctx, core, knowledgeRoles })
+        if (typeof dispose === 'function') restrictions.set(guardKey, dispose)
+      } catch {
+        // tools.guard 兜底拒绝
+      }
+    }
+    return true
+  }
   const attach = (agent) => {
     if (!agent || mounted.has(agent.id)) return
     // 只有普通会话挂「通用记忆规则＋宿主接口＋MEMORY.md」段。
@@ -350,12 +423,20 @@ export function apply(ctx) {
         'ams.memory-section()',
       )
       mounted.set(agent.id, dispose)
+    } else if (String(identity.role).startsWith('knowledge-')) {
+      try {
+        activateKnowledgeRole(agent)
+      } catch (error) {
+        logWarn(`AMS：挂接知识 wiki 角色提示词失败：${error?.message ?? error}`)
+      }
     }
-    try {
-      const restrictDispose = restrictSubagentTools({ agent, ctx, core, knowledgeRoles })
-      if (typeof restrictDispose === 'function') restrictions.set(agent.id, restrictDispose)
-    } catch {
-      // 知识 wiki 建库角色的工具限制失败时由 tools.guard 兜底
+    if (!String(identity.role).startsWith('knowledge-')) {
+      try {
+        const restrictDispose = restrictSubagentTools({ agent, ctx, core, knowledgeRoles })
+        if (typeof restrictDispose === 'function') restrictions.set(agent.id, restrictDispose)
+      } catch {
+        // 知识 wiki 建库角色的工具限制失败时由 tools.guard 兜底
+      }
     }
   }
 
@@ -373,6 +454,17 @@ export function apply(ctx) {
     }
   })
   const offAgentDisposed = ctx.on('agent/disposed', ({ agent }) => {
+    const guardKey = String(agent?.id ?? '')
+    if (knowledgeRoles.has(guardKey)) {
+      try {
+        rolePrompts.release(String(agent?.session?.id ?? guardKey))
+        if (agent?.session?.id) rolePrompts.release(guardKey)
+      } catch {
+        // ignore
+      }
+      knowledgeRoles.delete(guardKey)
+      if (agent?.session?.id) knowledgeRoles.delete(String(agent.session.id))
+    }
     const dispose = mounted.get(agent?.id)
     if (dispose) {
       dispose()
@@ -382,6 +474,13 @@ export function apply(ctx) {
     if (typeof restrictDispose === 'function') {
       try { restrictDispose() } catch { /* ignore */ }
       restrictions.delete(agent.id)
+    }
+  })
+  const offAgentInboxInserted = ctx.on('agent/inbox/inserted', (payload = {}) => {
+    try {
+      activateKnowledgeRole(payload.agent, messageText(payload.message))
+    } catch (error) {
+      logWarn(`AMS：识别知识 wiki 角色失败：${error?.message ?? error}`)
     }
   })
   const offSessionCreated = ctx.on('session/created', (session) => {
@@ -401,6 +500,14 @@ export function apply(ctx) {
       usageTracker.onEvent(session, event)
     } catch {
       // 用量统计失败不拖垮原文镜像
+    }
+    if (event?.type === 'user/message') {
+      try {
+        const agent = ctx.get?.('agents')?.get?.(session?.id)
+        if (agent) activateKnowledgeRole(agent, messageText({ content: event?.data?.content }))
+      } catch {
+        // 知识 wiki 角色识别失败不拖垮原文镜像
+      }
     }
   }, { global: true })
 
@@ -483,6 +590,7 @@ export function apply(ctx) {
     clearTimeout(bootTimer)
     offAgentCreated()
     offAgentDisposed()
+    offAgentInboxInserted()
     offSessionCreated()
     offSessionEvent()
     for (const dispose of mounted.values()) dispose()

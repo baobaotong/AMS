@@ -4,6 +4,19 @@ import { isAbsolute, resolve } from 'node:path'
 
 export const WRITE_TOOL_NAMES = ['write', 'edit', 'apply_patch']
 
+// 从一条 UserMessage（agent/inbox/inserted 的 message 或 user/message 事件 data）取出文字。
+export function messageText(message) {
+  if (!message || typeof message !== 'object') return ''
+  if (typeof message.text === 'string') return message.text
+  const content = message.content
+  if (!Array.isArray(content)) return ''
+  const parts = []
+  for (const block of content) {
+    if (block && block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
+  }
+  return parts.join('\n')
+}
+
 function parseArgs(args) {
   if (args && typeof args === 'object') return args
   if (typeof args === 'string') {

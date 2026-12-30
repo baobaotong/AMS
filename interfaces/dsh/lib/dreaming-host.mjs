@@ -1,4 +1,6 @@
 // DSH 适配器：把 DSH 子代理机制接到共享核心的 hostOps.runRole 上，并从子代理会话汇总真实 token 用量。
+import { randomUUID } from 'node:crypto'
+
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -64,7 +66,49 @@ export function createUsageTracker() {
   }
 }
 
-export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usageTracker = null }) {
+// 角色提示词的「系统级注入」登记表：runRole 先按预约的 childId 登记，插件在 agent/created
+// 时把角色规则挂成该子代理的系统提示词段落；任务消息只传本次记录路径与批次（与参考件 SYSTEM/USER 分家一致）。
+export function createRolePromptRegistry() {
+  const pending = new Map()
+  return {
+    reserve(childId, text) {
+      pending.set(String(childId), { text: String(text), dispose: null })
+    },
+    attach(agent) {
+      const key = String(agent?.session?.id ?? agent?.id ?? '')
+      const entry = pending.get(key)
+      if (!entry) return false
+      if (entry.dispose) return true
+      const prompt = agent?.ctx?.systemPrompt
+      if (!prompt || typeof prompt.section !== 'function' || typeof agent?.ctx?.effect !== 'function') return false
+      entry.dispose = agent.ctx.effect(
+        () => prompt.section({ name: 'ams:role', order: 1050, text: () => entry.text, interpolate: false }),
+        'ams.role-section()',
+      )
+      return true
+    },
+    release(childId) {
+      const key = String(childId)
+      const entry = pending.get(key)
+      if (!entry) return false
+      try {
+        entry.dispose?.()
+      } catch {
+        // 清理失败不影响结果
+      }
+      pending.delete(key)
+      return true
+    },
+    peek(childId) {
+      return pending.get(String(childId))?.text ?? null
+    },
+    size() {
+      return pending.size
+    },
+  }
+}
+
+export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usageTracker = null, rolePrompts = null }) {
   const limit = 8
   let active = 0
   const waiters = []
@@ -118,17 +162,35 @@ export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usa
     await acquire()
     const controller = new AbortController()
     let activation = null
+    const reservedChildId = rolePrompts ? randomUUID() : null
+    let reserved = false
     try {
       const label = `AMS ${role} ${meta?.recordFile ?? (meta?.batchIndex ? `batch ${meta.batchIndex}` : '')}`.trim()
+      if (rolePrompts && reservedChildId) {
+        rolePrompts.reserve(reservedChildId, prompt)
+        reserved = true
+      }
+      const taskMessage = typeof meta?.taskMessage === 'string' && meta.taskMessage.trim()
+        ? meta.taskMessage
+        : `请按系统指令完成本次 ${role} 任务，只返回最终结果。`
       activation = await startWithRetry({
         provider: 'spawn',
         label,
-        prompt: [{ type: 'text', text: prompt }],
+        ...(reservedChildId ? { childId: reservedChildId } : {}),
+        prompt: [{ type: 'text', text: taskMessage }],
         parent: anchor,
         signal: controller.signal,
         delivery: 'caller',
         ...(Object.keys(agentOptions).length > 0 ? { agentOptions } : {}),
       }, controller.signal)
+      if (rolePrompts) {
+        try {
+          const childAgent = ctx.get?.('agents')?.get?.(activation.childId)
+          if (childAgent) rolePrompts.attach(childAgent)
+        } catch {
+          // 系统提示词在 agent/created 时已挂；这里只是补挂保险
+        }
+      }
       let result = null
       let failure = null
       try {
@@ -176,6 +238,13 @@ export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usa
       }
       return { ok: false, output: '', error: `启动或运行子代理失败：${error?.message ?? error}`, usage: null, model: '' }
     } finally {
+      if (reserved && reservedChildId) {
+        try {
+          rolePrompts.release(reservedChildId)
+        } catch {
+          // ignore
+        }
+      }
       release()
     }
   }

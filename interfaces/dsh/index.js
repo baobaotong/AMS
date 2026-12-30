@@ -11,13 +11,14 @@
  *
  * 共享核心逻辑都在 `%USERPROFILE%\.agents\software\ams\lib\*.mjs`，本文件不实现业务规则。
  */
-import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { buildHostNote, buildMemorySection, SECTION_NAME, SECTION_ORDER } from './lib/inject.mjs'
 import { createMirror } from './lib/mirror.mjs'
-import { createRoleRunner, createUsageTracker } from './lib/dreaming-host.mjs'
+import { createRolePromptRegistry, createRoleRunner, createUsageTracker } from './lib/dreaming-host.mjs'
 import { registerAmsRoutes } from './lib/settings.mjs'
 
 const require = createRequire(import.meta.url)
@@ -34,9 +35,32 @@ export function resolveAmsDir(env = process.env, home = homedir()) {
 }
 
 export function loadCore(amsDir) {
+  const libDir = join(amsDir, 'lib')
+  const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'dreaming']
+  // Node 的 require(ESM) 有独立的 ESM 模块缓存，单删 require.cache 不会重新读文件；
+  // 因此把整套核心 lib 按内容哈希复制到一个版本化目录再 require：内容变了路径就变，热重载即读到新核心。
+  const hash = createHash('sha256')
+  for (const file of names) {
+    hash.update(file)
+    hash.update(readFileSync(join(libDir, `${file}.mjs`)))
+  }
+  const key = hash.digest('hex').slice(0, 16)
+  const cacheRoot = join(tmpdir(), 'ams-core-cache')
+  const genDir = join(cacheRoot, key)
+  if (!existsSync(join(genDir, 'dreaming.mjs'))) {
+    const staging = `${genDir}.tmp-${process.pid}-${Date.now()}`
+    try {
+      mkdirSync(staging, { recursive: true })
+      cpSync(libDir, staging, { recursive: true, filter: (src) => !src.endsWith('.test.mjs') })
+      renameSync(staging, genDir)
+    } catch {
+      // 并发激活可能已由另一路建好同一版本目录
+      try { rmSync(staging, { recursive: true, force: true }) } catch { /* ignore */ }
+    }
+  }
   const core = {}
-  for (const file of ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'dreaming']) {
-    Object.assign(core, require(join(amsDir, 'lib', `${file}.mjs`)))
+  for (const file of names) {
+    Object.assign(core, require(join(genDir, `${file}.mjs`)))
   }
   return core
 }
@@ -66,7 +90,7 @@ export function formatDreamingSummary(summary) {
   return text
 }
 
-export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaDir, logInfo, logError, usageTracker = null, onAnchorDisposed = null }) {
+export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaDir, logInfo, logError, usageTracker = null, rolePrompts = null, onAnchorDisposed = null }) {
   let busy = false
 
   async function runDreamingNow({ trigger, onlySessions = null, preferredAgent = null }) {
@@ -94,7 +118,7 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
         anchor = anchorHandle.agent
       }
       const liveRunningIds = new Set((agentsSvc?.list?.() ?? []).filter((a) => a?.status === 'running').map((a) => String(a.id)))
-      const runRole = createRoleRunner({ ctx, anchor, models: hostCfg.models ?? {}, log: logInfo, usageTracker })
+      const runRole = createRoleRunner({ ctx, anchor, models: hostCfg.models ?? {}, log: logInfo, usageTracker, rolePrompts })
       return await core.runDreaming({
         memoriaDir,
         coreDir: amsDir,
@@ -256,6 +280,7 @@ export function apply(ctx) {
     log: logWarn,
   })
   const usageTracker = createUsageTracker()
+  const rolePrompts = createRolePromptRegistry()
 
   const sectionText = () => {
     try {
@@ -288,6 +313,11 @@ export function apply(ctx) {
   const offAgentCreated = ctx.on('agent/created', ({ agent }) => {
     try {
       attach(agent)
+      try {
+        rolePrompts.attach(agent)
+      } catch (error) {
+        logWarn(`AMS：挂接子代理角色提示词失败：${error?.message ?? error}`)
+      }
       mirror.attachAgent(agent)
     } catch (error) {
       logWarn(`AMS：挂接新会话失败：${error?.message ?? error}`)
@@ -324,6 +354,11 @@ export function apply(ctx) {
   try {
     for (const agent of ctx.get?.('agents')?.list?.() ?? []) {
       attach(agent)
+      try {
+        rolePrompts.attach(agent)
+      } catch {
+        // 热重载补挂失败不拖垮插件
+      }
       mirror.attachAgent(agent)
     }
     for (const session of ctx.get?.('sessions')?.list?.() ?? []) {
@@ -335,7 +370,7 @@ export function apply(ctx) {
 
   // Dreaming 发起（手动工具 + 每晚定时）。
   const dreaming = createDreamingTool({
-    ctx, core, amsDir, hostConfigFile, memoriaDir, logInfo, logError, usageTracker,
+    ctx, core, amsDir, hostConfigFile, memoriaDir, logInfo, logError, usageTracker, rolePrompts,
     onAnchorDisposed: (anchorId) => mirror.removeIfEmpty(anchorId),
   })
   ctx.effect(() => ctx.tools.register(dreaming.tool))

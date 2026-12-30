@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
 
 const NON_PAGES = new Set(['_index.md', '检索手册.md', 'schema.md'])
+export const WIKI_PAGE_MAX_BYTES = 100 * 1024
 
 export function parseFrontmatter(text) {
   const m = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text)
@@ -87,6 +88,9 @@ export function lintWiki(memoriaDir) {
     if (active.has(page.slug)) {
       problems.push(`重复 slug：[[${page.slug}]]（${active.get(page.slug).rel} 与 ${page.rel}）`)
       continue
+    }
+    if (Buffer.byteLength(page.content, 'utf8') > WIKI_PAGE_MAX_BYTES) {
+      problems.push(`文件超过 100KB：${page.rel}`)
     }
     active.set(page.slug, page)
   }

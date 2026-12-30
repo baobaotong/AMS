@@ -35,8 +35,8 @@
 | 路径 | 作用 | 读 / 写 |
 |---|---|---|
 | `rules/usage.md` | 每会话注入的精简使用规则（宿主无关，无具体宿主工具名），唯一占位 `{{MEMORIA_PATH}}` | 适配器读；升级复制（会被覆盖） |
-| `prompts/analyzer.md` | 分析员提示词，占位：`{{MEMORIA_PATH}}` `{{RECORD_PATH}}` `{{RECORD_FILE}}` `{{RECORD_ID}}` `{{BATCH_INDEX}}` `{{RECORD_INDEX}}` | 核心引擎填好交给子代理 |
-| `prompts/organizer.md` | 整理员提示词，占位：`{{MEMORIA_PATH}}` `{{BATCH_INDEX}}` `{{BATCH_COUNT}}` `{{RECORD_COUNT}}` `{{SUCCESS_COUNT}}` `{{ANALYZED_FILES}}` | 同上 |
+| `prompts/analyzer.md` | 分析员的系统级角色提示词，唯一占位 `{{MEMORIA_PATH}}`；任务范围（本记录路径/批次）由任务消息另给 | 核心引擎填好；DSH 适配器把它挂成子代理系统提示词段 `ams:role` |
+| `prompts/organizer.md` | 整理员的系统级角色提示词，唯一占位 `{{MEMORIA_PATH}}`；批次统计由任务消息另给 | 同上 |
 | `prompts/knowledge-wiki.md` | 知识 wiki 建库指南（可选功能 runbook，不注入） | 搭档/维护者读 |
 | `lib/fsutil.mjs` | `atomicWriteFile`（同目录 `.文件名.ams-tmp-*` → 改名替换 → 读回比对）、`cleanupStaleTemps`、`optimisticEdit` | 核心/适配器 |
 | `lib/memo.mjs` | `MEMORY_MAX_LINES=200`、`MEMORY_MAX_BYTES=25*1024`、`measureText`、`capMemoryText`、`readMemory`（返回 ok/missing/empty/unreadable/over_limit，含 `injected` 截断内容） | 核心/注入 |
@@ -51,7 +51,8 @@
 | `bin/ams.mjs` | CLI：`lint-wiki [记忆目录]`、`sweep-stubs [记忆目录]`、`trace <会话号> [--memoria 目录]` | 人/搭档/维护 |
 | `config.json` | 本机共享配置；**唯一写入窗口是主理宿主（DSH）的 AMS 设置页或用户手改**；升级不覆盖 | 核心/各宿主只读 |
 | `config.example.json` | 示例，不含本机信息 | 参考 |
-| `test/*.test.mjs`、`interfaces/dsh/test/*.test.mjs` | 可重跑测试（只用临时目录与虚构数据，不碰真实 `~/.agents/memoria` 与 `~/.dsh`） | 开发者 |
+| `docs/落实对照表.md` | 设计要求 → 落点 → 落实测试 → 实证的逐项对照表；`core/test/conformance.test.mjs` 校验其引用仍然存在 | 维护者改设计/实现/测试前读并同步 |
+| `test/*.test.mjs`、`interfaces/dsh/test/*.test.mjs` | 可重跑测试（只用临时目录与虚构数据，不碰真实 `~/.agents/memoria` 与 `~/.dsh`）；含 `conformance.test.mjs` 设计落实一致性检查 | 开发者 |
 
 ### 记忆实例 `memoria/`（模板在仓库 `memoria-template/`）
 
@@ -97,8 +98,8 @@
 5. 按 20 份一批循环：
    - 若「已花实际费用 + 本批预估 > 封顶」→ 中途停下（剩余会话保持待整理，列为失败明细「预算闸挡下未运行」）。
    - 本批会话标 `running` 写 state。
-   - 对每份记录并行调用 `hostOps.runRole('analyzer', filledPrompt, {sessionId, recordFile, batchIndex, index})`；`ok` 要求 `ok === true` 且文本非空，`summary` 只记录不落盘。
-   - 全部 analyzer 返回（无论个别失败）后，记下整理前 `MEMORY.md` 原文，调用一次 `hostOps.runRole('organizer', filledPrompt, {batchIndex, index:'organizer'})`。
+   - 对每份记录并行调用 `hostOps.runRole('analyzer', 角色系统提示词, {sessionId, recordFile, batchIndex, index, taskMessage})`；`ok` 要求 `ok === true` 且文本非空，`summary` 只记录不落盘。角色系统提示词＝模板只填 `MEMORIA_PATH`；`taskMessage` 才带本记录路径、会话号与批次。
+   - 全部 analyzer 返回（无论个别失败）后，记下整理前 `MEMORY.md` 原文，调用一次 `hostOps.runRole('organizer', 角色系统提示词, {batchIndex, index:'organizer', taskMessage})`；`taskMessage` 带本批范围与统计。
    - organizer 校验：必须 `ok` 且输出能解析出 `{index_entries:number, changes:array}`（整段/最后一行/首尾花括号依次尝试）；然后 `readMemory` 必须 `ok`（非空、≤200 行、≤25600 字节）；`lintWiki` 必须 `ok`（无问题）。任一不过 → **原子恢复整理前 `MEMORY.md`**，本批所有会话标 `failed`（analyzer 成功的写 organizer 失败原因；失败的写两个原因），`organizerDone=false`；已写入的 notes/wiki 保留不删。
    - 成功：analyzer 成功的标 `organized`（`organized_bytes=rec.bytes`、`attempts+1`、`last_error` 删除），失败的标 `failed`（analyzer 原因）；累计 `changes`、更新 `indexEntries`；记录本批是否让 `MEMORY.md` 行数/字节数变少（`slimmed`）。
    - 批结束写 state；累计 `spent = actualCost(usageByModel, models)`。
@@ -111,8 +112,8 @@
 
 ### 角色提示词与并发
 
-- analyzer/organizer 的完整规则以 `core/prompts/analyzer.md`、`organizer.md` 为正本（从原设计与 v0.4 §4 整理）：analyzer 三节 Verify/Enrich/Organize、证据/时效/过程经验、frontmatter、`[[slug]]`、链接而不合并、不改名/不移动/不写存根行、不改 notes、维护 `_index.md` 定点编辑、100KB 上限、写入后读回、被覆盖就合并两边再写回；organizer 只重组不重新分析、不编造/不删事实行、合并保留每行事实与日期、退役三步（先写新读回→旧换一行 `MOVED TO`→全库改链）、`CONFLICT` / 被取代标注、`_index.md` 完整准确、100KB 拆分、`MEMORY.md` 到线同轮瘦身（不设固定余量）、失败恢复上一版、只回单行 JSON。
-- **lead 是确定性代码**，不是 LLM 子代理：它不读原文、不改记忆，只做上面流程。analyzer 与 organizer 是真正的 DSH 子代理（`ctx.subagents.startActivation({provider:'spawn', parent: anchor, delivery:'caller', signal, prompt:[{type:'text',text}], agentOptions})`），runRole 等 `activation.result` 后从子代理会话的 `assistant/message.usage` 汇总真实 token 用量，再 `dispose()` 释放并发槽。适配器内部信号量限制同时最多 8 个子代理；遇到 `ACTIVATION_LIMIT_REACHED` 每 500ms 重试最多 10 分钟。
+- analyzer/organizer 的完整规则以 `core/prompts/analyzer.md`、`organizer.md` 为正本（参考 `docs/Claude记忆系统-Dreaming完整Prompt.md` 的角色职责，按原设计与 v0.4 §4 四层结构改写）：analyzer 三节 Verify/Enrich/Organize、读原文＋`Memory notes/` 一手笔记（笔记只读不改写，冲突只在 wiki 注明依据）、证据/时效/过程经验、frontmatter、`[[slug]]`、链接而不合并、不改名/不移动/不写存根行、维护 `_index.md` 定点编辑、100KB 上限、写入后读回、被覆盖就合并两边再写回；organizer 只重组不重新分析、不编造/不删事实行、合并保留每行事实与日期、退役三步（先写新读回→旧换一行 `MOVED TO`→全库改链）、`CONFLICT` / 被取代标注、`_index.md` 完整准确、100KB 拆分、`MEMORY.md` 到线同轮瘦身（不设固定余量）、失败恢复上一版、只回单行 JSON；`Memory notes/` 与 `Raw materials/` 只读。
+- **lead 是确定性代码**，不是 LLM 子代理：它不读原文、不改记忆，只做上面流程。analyzer 与 organizer 是真正的 DSH 子代理：适配器先用预约 `childId` 在 `createRolePromptRegistry` 登记角色规则，子代理 `agent/created` 时挂成系统提示词段 `ams:role`（order 1050）；`ctx.subagents.startActivation({provider:'spawn', childId, parent: anchor, delivery:'caller', signal, prompt:[{type:'text',text:taskMessage}], agentOptions})` 的 `prompt` 只放本次任务消息。runRole 等 `activation.result` 后从子代理会话的 `assistant/message.usage` 汇总真实 token 用量，再 `dispose()` 并释放 role 登记与并发槽。适配器内部信号量限制同时最多 8 个子代理；遇到 `ACTIVATION_LIMIT_REACHED` 每 500ms 重试最多 10 分钟。
 - 角色模型：`hostConfig.models[role]` 的 `provider`/`model` 作为 `agentOptions`；`reasoning_effort`→`reasoningEffort`；`max_tokens`→`maxTokens`；没配就让子代理继承主理会话/锚点当前模型。注意 DSH 子代理的 preset 继承锚点当前 revision；若模型 id 不被适配器接受，启动或运行失败会如实进失败明细并重试。
 - 子代理会话也是 DSH 会话，会被原文镜像照常记录（父会话号＝锚点会话号），但因为「父会话号非空不参与 Dreaming 选材」，它们只作调用树追溯，不会形成自我整理的无限循环。**锚点必须是已有运行时归属的 live Agent**：实测 DSH 拒绝用 `ctx.agents.create()` 临时创建的 Agent 作子代理父级（报 `agent has no active runtime owner`）。所以手动用发起召唤的会话作锚点；夜间优先挑一个空闲的主会话，其次任一在线主会话，都没有时才尝试临时建一个（若运行时仍拒绝，就写失败报告大声报，不静默吞掉）。analyzer/organizer 提示词明确要求「不要用消息工具给上级发消息，只把最终回答返回」，避免子代理消息打扰锚点会话。
 
@@ -162,7 +163,7 @@
 | 加新宿主 | 新增 `interfaces/<宿主>/` | 不改核心即可跑；至少实现 §3 六职责与 `hostOps.runRole` 契约 |
 | 别乱动 | `memoria/Raw materials/`、`memoria/.git`、`Dreaming/state.json`、`core/lib/*.mjs` 的原子写与校验、`ams/config.json` 的单一写者约定 | 原文只读；所有覆盖写走原子替换；`MEMORY.md`/state/config 各自单一写者；不要新增全局锁/锁文件；不要引入向量/云同步/安装脚本 |
 
-改完收尾：跑全部测试（§10）；本机升级核心＝把仓库 `core/` 内容复制到 `ams/`（保留已有 `config.json`）；重载 DSH 插件用 `plugin_manager action:set_plugin target:"include:ams" enabled:true`（或重启 DSH）；检查路径规范审计。
+改完收尾：跑全部测试（§10）；本机升级核心＝把仓库 `core/` 内容复制到 `ams/`（保留已有 `config.json`）；重载 DSH 插件用 `plugin_manager action:set_plugin target:"include:ams" enabled:true`（或重启 DSH）；实测若返回 `changed:false` 后宿主配置/核心改动没生效，先 `enabled:false` 再 `enabled:true` 强制重载；检查路径规范审计。
 
 ## 9. 排障
 
@@ -192,13 +193,14 @@
 在仓库根：
 
 ```text
-node --test core/test/core.test.mjs core/test/dreaming.test.mjs interfaces/dsh/test/adapter.test.mjs interfaces/dsh/test/settings.test.mjs
+node --test core/test/core.test.mjs core/test/dreaming.test.mjs core/test/conformance.test.mjs interfaces/dsh/test/adapter.test.mjs interfaces/dsh/test/settings.test.mjs interfaces/dsh/test/install.test.mjs
 ```
 
-也可 `npm test`（仓库根 `package.json` 的 `scripts.test` 跑上面四个文件）。覆盖：
+也可 `npm test`（仓库根 `package.json` 的 `scripts.test` 跑上面六个文件）。覆盖：
 
 - 核心：原子写＋读回＋遗留临时清理；乐观合并（读回被覆盖后合并重写直到两边都在）；`MEMORY.md` 200 行/25KB 截断与五种状态；共享/宿主配置默认值与非法回退/报错；state 归一；选材（主/子、已整理、续写变长、失败排前、运行中、点名、点不到）；预算预估/实际费用；wiki 机械检查与 `sweepStubs`；git 备份提交；报告撞名与字段；每晚窗口判断；Dreaming 全流程（成功、21 份两批顺序、个别 analyzer 失败与次夜重试、续写重入、organizer 非法 JSON/超限/失败与 `MEMORY.md` 回滚、预算运行前挡下、中途挡下、运行中跳过、点名）。
 - 适配器：原文镜像（身份卡、说话人、时间、文字、工具调用/结果、排除系统注入/思考/草稿、附件拷贝与链接、模型变更、重复事件不重写、断点补写、子代理父号、附件缺失占位）；注入（正常、为空、缺失、超限截断、空规则报错）；用量汇总；role runner（模型配置传递、caller 交付、用量、错误诊断、无服务）；工具摘要；设置快照/校验/写盘/保留未知字段与单价。
+- 设计落实一致性（`core/test/conformance.test.mjs`）：逐项解析 `core/docs/落实对照表.md`，断言每行有落点/测试/实证、引用的文件和测试名真实存在；断言 analyzer/organizer 系统提示词覆盖参考件职责与 notes 只读分工、`usage.md` 写笔记与权限例外、四层模板结构、任务消息与角色规则分离、Dreaming 不改 notes/原文、文档关键内容与边界。
 
 ### 可重跑的干净安装 / 迁移验证（不动真实记忆）
 

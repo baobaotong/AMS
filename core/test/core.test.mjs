@@ -258,6 +258,11 @@ test('wiki 机械检查：完整则通过；缺条目、死链、坏 frontmatter
     assert.match(bad.problems.join('\n'), /活跃页没有 _index\.md 条目：\[\[gamma\]\]/)
     assert.match(bad.problems.join('\n'), /死链：\[\[ghost\]\]/)
     assert.match(bad.problems.join('\n'), /frontmatter name（wrong）与文件名 slug（gamma）不一致/)
+    // 单页超过 100KB 被机械检查报出
+    writeWikiPage(t.memoriaDir, 'big.md', { body: 'x'.repeat(100 * 1024 + 1) })
+    const big = lintWiki(t.memoriaDir)
+    assert.equal(big.ok, false)
+    assert.match(big.problems.join('\n'), /文件超过 100KB：big\.md/)
     // 退役存根：行�� MOVED TO，不进索引；sweepStubs 清掉
     writeFileSync(join(t.memoriaDir, 'Memory wiki', 'old.md'), 'MOVED TO [[alpha]]\n', 'utf8')
     const withStub = lintWiki(t.memoriaDir)

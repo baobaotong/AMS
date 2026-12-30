@@ -41,7 +41,7 @@
    - 成功后会看到：DSH profile 的 `package.json` 依赖里出现 `"ams": "link:…/interfaces/dsh"`、`dsh.profile.bundles` 含 `ams`；`%USERPROFILE%\.dsh\profiles\<profile>\node_modules\ams` 是指向本目录的目录联接（注册指针，别手改里面）。
    - 本机约定：源码真身在开源仓库 `interfaces/dsh/`；`%USERPROFILE%\.dsh\plugins-dev\ams` 也做成指向这里的联接（不另存副本）。
 4. **重载/验收**：
-   - 插件管理里让 `ams` 重新组合（本机可用 `plugin_manager action:set_plugin target:"include:ams" enabled:true`；`install_bundle` 首次安装会直接 `applied`），或重启 DSH。
+   - 插件管理里让 `ams` 重新组合（本机可用 `plugin_manager action:set_plugin target:"include:ams" enabled:true`；`install_bundle` 首次安装会直接 `applied`）。实测若插件已启用且 `enabled:true` 返回 `changed:false`、改了宿主配置/核心文件后没生效，就依次调用 `enabled:false` 再 `enabled:true` 强制重载，或重启 DSH。
    - 打开 **Settings → AMS 记忆系统**：能看到「共享系统配置」「DSH 宿主配置」两张卡片和最近报告行；保存/刷新正常。Plugins 页应有「AMS 记忆系统」标题、简介、详情与图标。
    - **开一个新会话**：系统提示词里应出现「长期记忆（AMS）」整段规则、宿主接口提示、`### 当前记忆索引（MEMORY.md）` 及其内容。当前会话里装插件后热加载也可能立刻看到；但以新会话为准。
    - 检查 `%USERPROFILE%\.agents\memoria\Raw materials\会话原文\` 出现新会话的 `.md`，身份卡里有会话号、开始时间、来源入口 `dsh (desktop)`、实际模型、父会话号、工作目录；之后每条用户消息/搭档回复/工具调用与结果都会追加；用户发进对话的附件拷到 `Raw materials\图片|视频|PDF|其他\` 并在原文留链接。

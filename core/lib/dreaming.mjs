@@ -287,14 +287,15 @@ export async function runDreaming(options) {
     for (const rec of batch) setSessionStatus(state, rec.sessionId, 'running', { file: rec.name })
     writeState(memoriaDir, state)
 
-    const analyzerResults = await Promise.all(batch.map((rec, idx) => callRole('analyzer', fillTemplate(analyzerTemplate, {
-      MEMORIA_PATH: memoriaDir,
-      RECORD_PATH: rec.file,
-      RECORD_FILE: rec.name,
-      RECORD_ID: rec.sessionId,
-      BATCH_INDEX: bi + 1,
-      RECORD_INDEX: idx + 1,
-    }), { sessionId: rec.sessionId, recordFile: rec.name, batchIndex: bi + 1, index: idx + 1 })))
+    // 角色规则作为子代理的「系统级角色提示词」，任务消息只携带本次范围（与参考件的 SYSTEM/USER 分家一致）。
+    const analyzerSystem = fillTemplate(analyzerTemplate, { MEMORIA_PATH: memoriaDir })
+    const analyzerResults = await Promise.all(batch.map((rec, idx) => callRole('analyzer', analyzerSystem, {
+      sessionId: rec.sessionId,
+      recordFile: rec.name,
+      batchIndex: bi + 1,
+      index: idx + 1,
+      taskMessage: `本次任务：\n- 记忆目录：${memoriaDir}\n- 分配给你的会话原文记录：${rec.file}（文件名 ${rec.name}，会话号 ${rec.sessionId}）\n- 第 ${bi + 1} 批，本批第 ${idx + 1} 份\n请按系统指令完成；完成后只返回一段 summary，不要把结果用消息工具发给上级。`,
+    })))
 
     const analyzed = batch.map((rec, idx) => {
       const result = analyzerResults[idx] ?? { ok: false, error: 'analyzer 没有返回结果' }
@@ -306,15 +307,12 @@ export async function runDreaming(options) {
 
     const beforeOrganizerRaw = readTextIfExists(memoryFile(memoriaDir))
     const beforeBatchMemory = memorySummary(memoriaDir)
-    const organizerPrompt = fillTemplate(organizerTemplate, {
-      MEMORIA_PATH: memoriaDir,
-      BATCH_INDEX: bi + 1,
-      BATCH_COUNT: estimate.batches.length,
-      RECORD_COUNT: batch.length,
-      SUCCESS_COUNT: okCount,
-      ANALYZED_FILES: analyzed.filter((a) => a.ok).map((a) => a.rec.name).join('、') || '（本批没有成功的 analyzer）',
+    const organizerSystem = fillTemplate(organizerTemplate, { MEMORIA_PATH: memoriaDir })
+    const organizerResult = await callRole('organizer', organizerSystem, {
+      batchIndex: bi + 1,
+      index: 'organizer',
+      taskMessage: `本次任务：\n- 记忆目录：${memoriaDir}\n- 本批第 ${bi + 1}/${estimate.batches.length} 批：共 ${batch.length} 份记录，analyzer 成功 ${okCount} 份（${analyzed.filter((a) => a.ok).map((a) => a.rec.name).join('、') || '（本批没有成功的 analyzer）'}）\n请按系统指令完成全局整理；完成后只返回规定的一行 JSON，不要把结果用消息工具发给上级。`,
     })
-    const organizerResult = await callRole('organizer', organizerPrompt, { batchIndex: bi + 1, index: 'organizer' })
     const parsed = organizerResult.ok ? parseOrganizerJson(organizerResult.output) : null
 
     let organizerError = null

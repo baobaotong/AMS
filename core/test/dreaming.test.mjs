@@ -118,13 +118,23 @@ test('Dreaming 成功一轮：并行 analyzer → 全部完成后 organizer → 
     assert.deepEqual(fake.calls.map((c) => c.role), ['analyzer', 'analyzer', 'analyzer', 'organizer'])
     assert.equal(fake.state.maxActive >= 2, true)
     assert.equal(fake.state.organizerWhileActive, false)
-    // 每份 analyzer 拿到的是自己的原文路径与正确填充的模板
+    // 角色规则走系统级模板（只填记忆目录）；每份 analyzer 的任务消息才带自己的原文路径与批次
+    const analyzerPromptSeen = new Set()
     for (const call of fake.calls.filter((c) => c.role === 'analyzer')) {
       assert.equal(call.prompt.includes('{{'), false)
-      assert.equal(call.prompt.includes(join(t.memoriaDir, 'Raw materials', '会话原文')), true)
+      assert.equal(call.prompt.includes(t.memoriaDir), true)
+      assert.equal(call.prompt.includes('{{RECORD_PATH}}'), false)
+      assert.equal(call.meta.taskMessage.includes(join(t.memoriaDir, 'Raw materials', '会话原文')), true)
+      assert.equal(call.meta.taskMessage.includes(call.meta.recordFile), true)
+      assert.equal(call.meta.taskMessage.includes('第 1 批'), true)
+      analyzerPromptSeen.add(call.prompt)
       assert.equal(call.meta.sessionId.startsWith('s'), true)
     }
-    assert.equal(fake.calls.at(-1).prompt.includes('{{'), false)
+    assert.equal(analyzerPromptSeen.size, 1)
+    const organizerCall = fake.calls.at(-1)
+    assert.equal(organizerCall.prompt.includes('{{'), false)
+    assert.equal(organizerCall.prompt.includes('Memory notes/'), true)
+    assert.equal(organizerCall.meta.taskMessage.includes('analyzer 成功 3 份'), true)
     // 状态、wiki、MEMORY、git
     const state = readState(t.memoriaDir).state
     for (const rec of records) {

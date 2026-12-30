@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createMirror, formatLocalTime, safeFileName } from '../lib/mirror.mjs'
 import { buildMemorySection, buildHostNote } from '../lib/inject.mjs'
-import { collectUsageFromSession, createRoleRunner, createUsageTracker } from '../lib/dreaming-host.mjs'
+import { collectUsageFromSession, createRolePromptRegistry, createRoleRunner, createUsageTracker } from '../lib/dreaming-host.mjs'
 import { formatDreamingSummary, loadCore } from '../index.js'
 import { makeTemp, makeMemoria } from '../../../core/test/helpers.mjs'
 
@@ -231,13 +231,16 @@ test('role runner：按角色传模型配置、caller 交付、读回子代理�
   try {
     const calls = []
     const childSessions = new Map()
+    const rolePrompts = createRolePromptRegistry()
+    let registeredDuringStart = null
     const ctx = {
       get(service) {
         if (service === 'subagents') {
           return {
             async startActivation(spec) {
               calls.push(spec)
-              const childId = `child-${calls.length}`
+              registeredDuringStart = rolePrompts.peek(spec.childId)
+              const childId = spec.childId ?? `child-${calls.length}`
               childSessions.set(childId, fakeSession({ id: childId, events: [
                 ev(1, 'assistant/message', { message: { source: { provider: spec.agentOptions?.provider ?? 'p', model: spec.agentOptions?.model ?? 'parent-model' } }, usage: { inputTokens: 200, outputTokens: 40 } }),
               ] }))
@@ -258,8 +261,10 @@ test('role runner：按角色传模型配置、caller 交付、读回子代理�
       },
     }
     const anchor = { id: 'anchor-1' }
-    const runRole = createRoleRunner({ ctx, anchor, models: { analyzer: { provider: 'p', model: 'cheap', reasoning_effort: 'low', max_tokens: 1234 } } })
-    const ok = await runRole('analyzer', '做这份记录', { recordFile: 's01.md' })
+    const runRole = createRoleRunner({ ctx, anchor, models: { analyzer: { provider: 'p', model: 'cheap', reasoning_effort: 'low', max_tokens: 1234 } }, rolePrompts })
+    const systemText = '# AMS analyzer（分析员）\n\n系统角色规则正文'
+    const taskText = '本次任务：处理 s01.md'
+    const ok = await runRole('analyzer', systemText, { recordFile: 's01.md', taskMessage: taskText })
     assert.equal(ok.ok, true)
     assert.equal(ok.output, '完成摘要')
     assert.equal(ok.model, 'p/cheap')
@@ -267,12 +272,17 @@ test('role runner：按角色传模型配置、caller 交付、读回子代理�
     assert.equal(calls[0].provider, 'spawn')
     assert.equal(calls[0].parent, anchor)
     assert.equal(calls[0].delivery, 'caller')
+    assert.equal(typeof calls[0].childId, 'string')
+    assert.equal(registeredDuringStart, systemText)
     assert.deepEqual(calls[0].agentOptions, { provider: 'p', model: 'cheap', reasoningEffort: 'low', maxTokens: 1234 })
-    assert.deepEqual(calls[0].prompt, [{ type: 'text', text: '做这份记录' }])
+    assert.deepEqual(calls[0].prompt, [{ type: 'text', text: taskText }])
+    assert.equal(rolePrompts.size(), 0)
     const failed = await runRole('organizer', '整理', { batchIndex: 9 })
     assert.equal(failed.ok, false)
     assert.match(failed.error, /RATE_LIMIT/)
     assert.equal(failed.output, '')
+    assert.match(calls[1].prompt[0].text, /系统指令/)
+    assert.equal(rolePrompts.size(), 0)
     const noService = createRoleRunner({ ctx: { get: () => undefined }, anchor, models: {} })
     const missing = await noService('analyzer', 'x', {})
     assert.equal(missing.ok, false)
@@ -282,6 +292,41 @@ test('role runner：按角色传模型配置、caller 交付、读回子代理�
   }
 })
 
+test('角色提示词注册表：子代理创建时把角色规则挂成 ams:role 系统提示词段落，结束后释放', () => {
+  const registry = createRolePromptRegistry()
+  registry.reserve('child-a', '角色规则正文')
+  const sections = []
+  const effects = []
+  const agent = {
+    id: 'agent-a',
+    session: { id: 'child-a' },
+    ctx: {
+      effect(fn, label) {
+        effects.push(label)
+        return fn()
+      },
+      systemPrompt: {
+        section(spec) {
+          sections.push(spec)
+          return () => sections.push({ disposed: true })
+        },
+      },
+    },
+  }
+  assert.equal(registry.attach(agent), true)
+  assert.equal(sections.length, 1)
+  assert.equal(sections[0].name, 'ams:role')
+  assert.equal(sections[0].order, 1050)
+  assert.equal(sections[0].text(), '角色规则正文')
+  assert.equal(effects[0], 'ams.role-section()')
+  assert.equal(registry.attach(agent), true)
+  assert.equal(sections.length, 1)
+  assert.equal(registry.release('child-a'), true)
+  assert.equal(registry.peek('child-a'), null)
+  assert.equal(registry.size(), 0)
+  assert.equal(sections.at(-1).disposed, true)
+})
+
 test('工具返回摘要：无待整理、部分失败、预算挡下都讲人话开头', () => {
   assert.equal(formatDreamingSummary({ result: 'no_pending', message: '没有待整理的新会话。' }), '没有待整理的新会话。')
   assert.match(formatDreamingSummary({ result: '失败', error: '预算闸挡下', failures: [{ file: 's1.md', reason: '未运行' }], reportFile: 'r.md' }), /❌ AMS Dreaming 失败/)
@@ -289,4 +334,21 @@ test('工具返回摘要：无待整理、部分失败、预算挡下都讲人�
   assert.match(ok, /Dreaming 部分失败：待整理 3 份，成功 2 份，失败 1 份/)
   assert.match(ok, /本轮触发瘦身/)
   assert.match(ok, /次夜同批重试/)
+})
+
+test('loadCore 热重载：核心模块升级后再次加载能读到新导出（按内容哈希版本化加载）', () => {
+  const t = makeTemp('ams-core-reload-')
+  try {
+    const libDir = join(t.dir, 'lib')
+    mkdirSync(libDir, { recursive: true })
+    const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'dreaming']
+    for (const name of names) {
+      writeFileSync(join(libDir, `${name}.mjs`), name === 'report' ? 'export const RELOAD_VERSION = 1\n' : 'export {}\n', 'utf8')
+    }
+    assert.equal(loadCore(t.dir).RELOAD_VERSION, 1)
+    writeFileSync(join(libDir, 'report.mjs'), 'export const RELOAD_VERSION = 2\n', 'utf8')
+    assert.equal(loadCore(t.dir).RELOAD_VERSION, 2)
+  } finally {
+    t.cleanup()
+  }
 })

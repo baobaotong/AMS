@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runDreaming, BATCH_SIZE } from '../lib/dreaming.mjs'
 import { readState } from '../lib/state.mjs'
@@ -20,6 +20,20 @@ function makeFakeRoles(memoriaDir, options = {}) {
   const state = { active: 0, maxActive: 0, organizerWhileActive: false }
   const failAnalyzers = options.failAnalyzers ?? new Set()
   const organizerMode = options.organizerMode ?? 'ok'
+  function syncDemoWiki() {
+    const demoDir = join(memoriaDir, 'Memory notes', 'AMS演示')
+    if (!existsSync(demoDir)) return lintWiki(memoriaDir)
+    const files = readdirSync(demoDir).filter((f) => f.endsWith('.md')).sort()
+    const wiki = join(memoriaDir, 'Memory wiki')
+    const lines = []
+    for (const f of files) {
+      const slug = f.replace(/\.md$/, '').toLowerCase().replace(/[^a-z0-9-]/g, '-')
+      writeFileSync(join(wiki, `${slug}.md`), `---\nname: ${slug}\ndescription: 来自 ${slug} 的核对笔记\n---\n\n${slug} 的事实（来自笔记）。\n`, 'utf8')
+      lines.push(`- [[${slug}]] —— ${slug} 摘要`)
+    }
+    if (lines.length > 0) writeFileSync(join(wiki, '_index.md'), `# 记忆地图\n\n## 从哪里开始\n\n先看演示。\n\n## 演示\n\n${lines.join('\n')}\n`, 'utf8')
+    return lintWiki(memoriaDir)
+  }
   async function runRole(role, prompt, meta = {}) {
     calls.push({ role, meta, prompt })
     if (role === 'lead') {
@@ -37,11 +51,10 @@ function makeFakeRoles(memoriaDir, options = {}) {
       if (role === 'analyzer') {
         if (failAnalyzers.has(meta.recordFile)) return { ok: false, error: '模拟 analyzer 失败', output: '', usage: { inputTokens: 10, outputTokens: 0 }, model: 'p/analyzer-model' }
         const slug = meta.recordFile.replace(/\.md$/, '').toLowerCase().replace(/[^a-z0-9-]/g, '-')
-        writeFileSync(join(memoriaDir, 'Memory wiki', `${slug}.md`), `---\nname: ${slug}\ndescription: 来自 ${slug}\n---\n\n${slug} 的事实。\n`, 'utf8')
-        const idxFile = join(memoriaDir, 'Memory wiki', '_index.md')
-        let idx = readFileSync(idxFile, 'utf8')
-        if (!idx.includes(`[[${slug}]]`)) idx = `${idx.trimEnd()}\n- [[${slug}]] —— ${slug} 摘要\n`
-        writeFileSync(idxFile, idx, 'utf8')
+        // analyzer 只核对/写笔记；上层 wiki/索引交给 organizer
+        const demoNoteDir = join(memoriaDir, 'Memory notes', 'AMS演示')
+        mkdirSync(demoNoteDir, { recursive: true })
+        writeFileSync(join(demoNoteDir, `${meta.sessionId}.md`), `# 核对后的笔记 ${meta.sessionId}\n\n来源会话：${meta.sessionId}\n\n${slug} 的事实。\n`, 'utf8')
         return { ok: true, output: `summary for ${slug}`, usage: { inputTokens: options.analyzerInputTokens ?? 100, outputTokens: 20 }, model: 'p/analyzer-model' }
       }
       if (role === 'organizer') {
@@ -61,7 +74,7 @@ function makeFakeRoles(memoriaDir, options = {}) {
           writeFileSync(memFile, `${compacted.join('\n')}\n`, 'utf8')
           return { ok: true, output: JSON.stringify({ index_entries: lintWiki(memoriaDir).entries, changes: ['同轮瘦身 MEMORY.md 并写入 2 条新线索'] }), usage: { inputTokens: 5, outputTokens: 1 }, model: 'p/cheap-model' }
         }
-        const idx = lintWiki(memoriaDir)
+        const idx = syncDemoWiki()
         const memFile = join(memoriaDir, 'MEMORY.md')
         let mem = readFileSync(memFile, 'utf8')
         const line = `- 线索：第 ${meta.batchIndex} 批整理了 ${idx.entries} 页`
@@ -91,7 +104,8 @@ function seedSessions(memoriaDir, records) {
   // 自动选材只收被普通笔记 来源会话： 标注的会话：夹具写一篇普通笔记标注这些会话（多场用顿号分隔）
   const noteDir = join(memoriaDir, 'Memory notes', '主题')
   mkdirSync(noteDir, { recursive: true })
-  writeFileSync(join(noteDir, '夹具记录来源.md'), `# 夹具记录来源\n\n来源会话：${records.map((r) => r.id).join('、')}\n\n正文\n`, 'utf8')
+  const ids = records.map((r) => r.id).join('、')
+  writeFileSync(join(noteDir, '夹具记录来源.md'), `# 夹具记录来源\n\n来源会话：${ids}\n\n夹具正文关键词：${ids}\n`, 'utf8')
 }
 
 test('Dreaming 成功一轮：并行 analyzer → 全部完成后 organizer → 状态/报告/git 都落地', async () => {
@@ -140,13 +154,16 @@ test('Dreaming 成功一轮：并行 analyzer → 全部完成后 organizer → 
     assert.equal(first.leadReport.organized, true)
     assert.match(report, /lead 汇报：期望 3 份，处理 3 份，失败 0 份/)
     assert.match(report, /本轮所用模型：.*organizer=.*；lead=/)
-    // 角色规则走系统级模板（只填记忆目录）；每份 analyzer 的任务消息才带自己的原文路径与批次
+    // 角色规则走系统级模板（只填记忆目录）；每份 analyzer 的任务消息才带本场笔记、原文证据片段与批次
     const analyzerPromptSeen = new Set()
     for (const call of fake.calls.filter((c) => c.role === 'analyzer')) {
       assert.equal(call.prompt.includes('{{'), false)
       assert.equal(call.prompt.includes(t.memoriaDir), true)
       assert.equal(call.prompt.includes('{{RECORD_PATH}}'), false)
-      assert.equal(call.meta.taskMessage.includes(join(t.memoriaDir, 'Raw materials', '会话原文')), true)
+      assert.equal(call.meta.taskMessage.includes('## 平台机械附带：本场会话的已有笔记'), true)
+      assert.equal(call.meta.taskMessage.includes('## 平台机械附带：从本场会话原文检索命中的证据片段'), true)
+      assert.equal(call.meta.taskMessage.includes('seq='), true)
+      assert.equal(call.meta.taskMessage.includes(join(t.memoriaDir, 'Raw materials', '会话原文')), false)
       assert.equal(call.meta.taskMessage.includes(call.meta.recordFile), true)
       assert.equal(call.meta.taskMessage.includes('第 1 批'), true)
       analyzerPromptSeen.add(call.prompt)
@@ -294,7 +311,7 @@ test('organizer 返回非法 JSON 或把 MEMORY.md 写超限：恢复上一版 M
     assert.equal(state.sessions.s01.status, 'failed')
     assert.equal(state.sessions.s01.attempts, 1)
     // notes/wiki 已经写入的不丢
-    assert.equal(existsSync(join(t.memoriaDir, 'Memory wiki', 's01.md')), true)
+    assert.equal(existsSync(join(t.memoriaDir, 'Memory notes', 'AMS演示', 's01.md')), true)
     assert.match(readFileSync(out.reportFile, 'utf8'), /organizer 完成：否/)
     // 下一轮次夜同批重试（s01 仍待整理）
     const fake2 = makeFakeRoles(t.memoriaDir)

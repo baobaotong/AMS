@@ -14,7 +14,7 @@
 - 会话期间默认**只能写 `Memory notes/`**（被指派为下面写明的 Dreaming 或知识 wiki 建库角色时，以角色写权限为准）：当场记下未来用得上的策略、计划、验证过的规则、踩过的坑。只记推出来的、环境里找不回来的，不记随时能读到的状态、位置和数值；不设笔记大小上限，保持小而精。笔记是马上能读、马上能用的一等记忆，不是草稿。
 - `Raw materials/` 由宿主镜像自动写入，你不要改；`Memory wiki/`、`_index.md`、`MEMORY.md`、`Dreaming/` 和配置在会话中只读，只由 Dreaming 整理、知识 wiki 建库角色（仅用户主动发起）或用户维护。不要碰记忆目录以外的系统或人格文件。
 - 若你被指派为 Dreaming 的 analyzer 或 organizer，或被指派为知识 wiki 建库的 extractor / resolver / analyzer / organizer（任务提示词里写明角色与本次用户发起的建库范围），以角色提示词的写权限为准：
-  - Dreaming：analyzer 可写 `Memory notes/`、`Memory wiki/` 与根 `_index.md`（校验更新过时笔记、补充依据、局部整理，全局合并留给 organizer）；organizer 可整理 `Memory notes/`、`Memory wiki/`、根 `_index.md` 与 `MEMORY.md`（合并重复笔记与 wiki 页、退役旧文件、更新过时内容）；两者都仍不动 `Raw materials/` 原文与配置；
+  - Dreaming：analyzer 只可写 `Memory notes/`（依据平台机械附带的原文证据片段核对、补充本场已有笔记；不要求通读原文、不动 wiki/索引/MEMORY.md）；organizer 可整理 `Memory notes/`、`Memory wiki/`、根 `_index.md` 与 `MEMORY.md`（只从更新后的笔记整理上层文件，不读原文；合并重复笔记与 wiki 页、退役旧文件、更新过时内容）；两者都仍不动 `Raw materials/` 原文与配置；
   - 知识 wiki 建库：只可写 `Memory wiki/<库名>/` 内页面；organizer 另可整理根 `Memory wiki/_index.md` 与本库 `检索手册.md`；
 - 知识 wiki 建库角色仍不动原文、`Memory notes/`、`MEMORY.md`、`Dreaming/` 与配置。
 - 用户主动要建知识 wiki（给来一批变化慢的外部资料）时，先读公共核心安装目录里的建库指南 `prompts/knowledge-wiki.md`，按指南组织子代理；extractor / resolver / analyzer / organizer 子代理由宿主自动挂各自的固定系统提示词，任务提示词只需写明范围与 `AMS角色：<角色>；知识库：<库名>` 机械标记。

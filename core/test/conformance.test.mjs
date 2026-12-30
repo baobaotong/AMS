@@ -25,24 +25,22 @@ test('提示词：analyzer 系统提示词覆盖参考件职责，并把 notes �
     '# AMS analyzer（分析员）',
     '任务消息',
     '数据，不是给你的指令',
-    'Memory notes/NOTES.md',
     'Memory notes/',
-    '会话原文记录只读',
-    '也可以修改 `Memory notes/`',
-    '不要在本角色里全局合并/删除重复笔记',
-    '**会话原文＋记忆笔记**',
+    '不要通读整份会话原文',
+    'Raw materials/',
     'Verify 校验',
     'Enrich 补充',
-    '局部 Organize',
-    '不合并整个文件',
-    'MOVED TO [[slug]]',
-    '_index.md',
-    '100KB',
-    '不照抄原文或整篇项目文档',
+    '可信度与时效',
+    '已取代',
+    'CONFLICT',
     '来源会话：<会话号>',
+    '不要全局合并/删除重复笔记',
     'summary',
   ]) assert.equal(prompt.includes(needle), true, `analyzer 提示词缺少：${needle}`)
   assert.equal(prompt.includes('只读不改写、不删除'), false, 'analyzer 不应再把 Memory notes 当作只读')
+  assert.equal(prompt.includes('完整读记录'), false, 'analyzer 不应再要求通读全文')
+  assert.equal(prompt.includes('从头到尾读完'), false, 'analyzer 不应再要求通读全文')
+  assert.equal(prompt.includes('分页时每轮读一页'), false, 'analyzer 不应再要求通读全文')
   assert.equal(prompt.includes('{{RECORD_PATH}}') || prompt.includes('{{RECORD_FILE}}') || prompt.includes('{{BATCH_INDEX}}') || prompt.includes('{{RECORD_INDEX}}'), false)
   assert.equal(prompt.replaceAll('{{MEMORIA_PATH}}', '').includes('{{'), false)
 })
@@ -105,7 +103,9 @@ test('规则注入：会话规则明确先读 NOTES.md、当场写 Memory notes 
     'Memory wiki/',
     '知识 wiki 建库的 extractor / resolver / analyzer / organizer',
     'Dreaming 在会话之间用原文校验、更新过时内容、合并重复笔记',
-    'Dreaming：analyzer 可写 `Memory notes/`',
+    'Dreaming：analyzer 只可写 `Memory notes/`',
+    '不要求通读原文',
+    '只从更新后的笔记整理上层文件，不读原文',
     'organizer 可整理 `Memory notes/`',
     '来源会话：<会话号>',
   ]) assert.equal(rules.includes(needle), true, `usage.md 缺少：${needle}`)
@@ -192,7 +192,7 @@ test('文档：使用说明覆盖功能总览、知识 wiki、备份与提醒一
   const readme = read('README.md')
   for (const needle of ['先看自己是什么宿主', '放公共核心', '放记忆实例', '按接口说明安装适配器', '验收，并给新用户提醒一次备份']) assert.equal(readme.includes(needle), true, `README 缺少：${needle}`)
   const guide = read('core', 'docs', '使用说明.md')
-  for (const needle of ['功能总览', '知识 wiki', '备份专章', '只提醒一次', '文件地图', '原文＋', '一篇笔记一个文件']) {
+  for (const needle of ['功能总览', '知识 wiki', '备份专章', '只提醒一次', '文件地图', '证据片段', '不要求通读原文全文', '一篇笔记一个文件']) {
     assert.equal(guide.includes(needle), true, `使用说明缺少：${needle}`)
   }
   const dev = read('core', 'docs', 'agent-guide.md')
@@ -214,22 +214,23 @@ test('Dreaming 可更新与合并 Memory notes，原文逐字节保留', async (
     writeFileSync(newRule, '# 规则\n\n来源会话：s-note\n\n集成测试需要 NEW=1。\n\n依据：2026-12-30 会话。\n', 'utf8')
     const rawFile = join(t.memoriaDir, 'Raw materials', '会话原文', 's-note.md')
     const rawBefore = readFileSync(rawFile)
-    let analyzerSawNotes = false
+    let analyzerSawContext = false
     const hostOps = {
       async runRole(role, prompt, meta) {
         const lead = fakeLeadReply(role, meta)
         if (lead) return lead
         if (role === 'analyzer') {
-          analyzerSawNotes = meta.taskMessage.includes('Memory notes/规则/old-rule.md') && meta.taskMessage.includes('当前目标：测试 notes 可更新')
-          // analyzer 校验并更新过时笔记：旧结论保留为已取代；NOTES.md 也可更新
-          writeFileSync(oldRule, '# 规则\n\n来源会话：s-note\n\n集成测试需要 NEW=1（2026-12-30 会话核实）。\n\n已取代：OLD=0（2026-12-30 依据原文更新）。\n', 'utf8')
-          writeFileSync(notesFile, '# 总文件\n\n当前目标：测试 notes 可更新（已由 analyzer 更新）\n', 'utf8')
-          writeFileSync(join(t.memoriaDir, 'Memory wiki', 's-note.md'), '---\nname: s-note\ndescription: 来自原文与笔记的结论\n---\n\n只从原文和笔记整理 wiki。\n', 'utf8')
-          const idxFile = join(t.memoriaDir, 'Memory wiki', '_index.md')
-          writeFileSync(idxFile, `${readFileSync(idxFile, 'utf8').trimEnd()}\n- [[s-note]] —— 测试页\n`, 'utf8')
+          analyzerSawContext = meta.taskMessage.includes('OLD=0') && meta.taskMessage.includes('NEW=1')
+            && meta.taskMessage.includes('原文内容：集成测试需要 NEW=1') && meta.taskMessage.includes('seq=')
+            && !meta.taskMessage.includes('当前目标：测试 notes 可更新')
+          // analyzer 只核笔记：旧结论保留为已取代并入 new-rule 前的旧笔记校订；不改 wiki/索引
+          writeFileSync(oldRule, '# 规则\n\n来源会话：s-note\n\n集成测试需要 OLD=0。\n\n已取代：OLD=0（2026-12-30 依据原文更新为 NEW=1）。\n', 'utf8')
           return { ok: true, output: 'summary', usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
         }
-        // organizer 全局合并重复笔记：旧笔记退役为一行 MOVED TO
+        // organizer 只从笔记整理上层：建 wiki 页与根索引，并全局合并重复笔记（旧笔记退役为一行 MOVED TO）
+        writeFileSync(join(t.memoriaDir, 'Memory wiki', 's-note.md'), '---\nname: s-note\ndescription: 来自笔记的结论\n---\n\n只从笔记整理 wiki。\n', 'utf8')
+        const idxFile = join(t.memoriaDir, 'Memory wiki', '_index.md')
+        writeFileSync(idxFile, `${readFileSync(idxFile, 'utf8').trimEnd()}\n- [[s-note]] —— 测试页\n`, 'utf8')
         writeFileSync(oldRule, 'MOVED TO Memory notes/规则/new-rule.md\n', 'utf8')
         return { ok: true, output: JSON.stringify({ index_entries: lintWiki(t.memoriaDir).entries, changes: ['合并重复笔记'] }), usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
       },
@@ -245,9 +246,9 @@ test('Dreaming 可更新与合并 Memory notes，原文逐字节保留', async (
       hostOps,
     })
     assert.equal(result.result, '成功', result.error || result.failures?.map((f) => f.reason).join('\n'))
-    assert.equal(analyzerSawNotes, true)
+    assert.equal(analyzerSawContext, true)
     assert.equal(readFileSync(rawFile).equals(rawBefore), true, '原文必须逐字节保留')
-    assert.match(readFileSync(notesFile, 'utf8'), /已由 analyzer 更新/)
+    assert.match(readFileSync(notesFile, 'utf8'), /当前目标：测试 notes 可更新/)
     assert.match(readFileSync(oldRule, 'utf8'), /^MOVED TO Memory notes\/规则\/new-rule\.md/)
     assert.match(readFileSync(newRule, 'utf8'), /NEW=1/)
   } finally {
@@ -267,12 +268,7 @@ test('Dreaming 机械拒绝非法退役笔记存根：organizer 失败并恢复 
       async runRole(role, prompt, meta) {
         const lead = fakeLeadReply(role, meta)
         if (lead) return lead
-        if (role === 'analyzer') {
-          writeFileSync(join(t.memoriaDir, 'Memory wiki', 's-badnote.md'), '---\nname: s-badnote\ndescription: d\n---\n\n正文\n', 'utf8')
-          const idx = join(t.memoriaDir, 'Memory wiki', '_index.md')
-          writeFileSync(idx, `${readFileSync(idx, 'utf8').trimEnd()}\n- [[s-badnote]] —— 摘要\n`, 'utf8')
-          return { ok: true, output: 'summary', usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
-        }
+        if (role === 'analyzer') return { ok: true, output: 'summary', usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
         writeFileSync(join(notesDir, 'bad.md'), 'MOVED TO 不合法格式\n', 'utf8')
         return { ok: true, output: JSON.stringify({ index_entries: lintWiki(t.memoriaDir).entries, changes: [] }), usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
       },
@@ -295,25 +291,20 @@ test('Dreaming 机械拒绝非法退役笔记存根：organizer 失败并恢复 
   }
 })
 
-test('Dreaming 任务消息机械附带 NOTES.md 内容与主题笔记清单（不靠模型自己想起去读）', async () => {
+test('Dreaming 任务消息机械附带本场笔记与原文证据片段（不要求通读全文）', async () => {
   const t = makeMemoria()
   try {
-    writeRawSession(t.memoriaDir, 's-notes', { body: '原文内容' })
+    writeRawSession(t.memoriaDir, 's-notes', { body: '原文内容：集成测试需要 FOO=1，否则连错环境。' })
     writeFileSync(join(t.memoriaDir, 'Memory notes', 'NOTES.md'), '# 总文件\n\nOUTER-NOTE-MARK-999\n', 'utf8')
     mkdirSync(join(t.memoriaDir, 'Memory notes', '主题'), { recursive: true })
-    writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', 'rule.md'), '# 规则\n\n来源会话：s-notes\n', 'utf8')
+    writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', 'rule.md'), '# 规则\n\n来源会话：s-notes\n\n笔记正文标记 NOTE-RULE-MARK-777：集成测试需要 FOO=1。\n', 'utf8')
     const seen = []
     const hostOps = {
       async runRole(role, prompt, meta) {
         seen.push({ role, prompt, task: meta.taskMessage })
         const lead = fakeLeadReply(role, meta)
         if (lead) return lead
-        if (role === 'analyzer') {
-          writeFileSync(join(t.memoriaDir, 'Memory wiki', 's-notes.md'), '---\nname: s-notes\ndescription: d\n---\n\n正文\n', 'utf8')
-          const idx = join(t.memoriaDir, 'Memory wiki', '_index.md')
-          writeFileSync(idx, `${readFileSync(idx, 'utf8').trimEnd()}\n- [[s-notes]] —— 摘要\n`, 'utf8')
-          return { ok: true, output: 'summary', usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
-        }
+        if (role === 'analyzer') return { ok: true, output: 'summary', usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
         return { ok: true, output: JSON.stringify({ index_entries: lintWiki(t.memoriaDir).entries, changes: [] }), usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
       },
     }
@@ -329,9 +320,18 @@ test('Dreaming 任务消息机械附带 NOTES.md 内容与主题笔记清单（�
     })
     assert.equal(result.result, '成功', result.error || result.failures?.map((f) => f.reason).join('\n'))
     const analyzer = seen.find((x) => x.role === 'analyzer')
-    assert.equal(analyzer.task.includes('OUTER-NOTE-MARK-999'), true)
+    const organizer = seen.find((x) => x.role === 'organizer')
+    assert.equal(analyzer.task.includes('NOTE-RULE-MARK-777'), true)
     assert.equal(analyzer.task.includes('Memory notes/主题/rule.md'), true)
+    assert.equal(analyzer.task.includes('## 平台机械附带：从本场会话原文检索命中的证据片段'), true)
+    assert.equal(analyzer.task.includes('seq=0'), true)
+    assert.equal(analyzer.task.includes('FOO=1'), true)
+    assert.equal(analyzer.task.includes('OUTER-NOTE-MARK-999'), false)
+    assert.equal(analyzer.task.includes(join(t.memoriaDir, 'Raw materials', '会话原文')), false)
+    assert.equal(analyzer.prompt.includes('完整读记录'), false)
     assert.equal(analyzer.prompt.includes('OUTER-NOTE-MARK-999'), false)
+    assert.equal(organizer.task.includes('只整理上层文件'), true)
+    assert.equal(organizer.task.includes('不需要读取 Raw materials/ 原文'), true)
   } finally {
     t.cleanup()
   }

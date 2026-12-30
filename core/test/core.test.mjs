@@ -7,6 +7,7 @@ import { MEMORY_MAX_BYTES, MEMORY_MAX_LINES, capMemoryText, measureText, memoryB
 import { DEFAULT_SYSTEM_CONFIG, expandPath, isValidTime, loadHostConfig, loadSystemConfig, parseTimeToMinutes } from '../lib/config.mjs'
 import { readState, writeState, setSessionStatus, emptyState } from '../lib/state.mjs'
 import { parseIdentityCard, selectPending, scanRawSessions } from '../lib/select.mjs'
+import { parseRecordBlocks, extractEvidence, noteFilesBySession, prepareAnalyzerContext } from '../lib/evidence.mjs'
 import { actualCost, estimateAnalyzerRecord, estimateRun, modelLabel, normalizePrice, tokensToCost } from '../lib/cost.mjs'
 import { lintNotes, lintWiki, parseFrontmatter, sweepStubs } from '../lib/wiki.mjs'
 import { gitBackup, gitLogCount } from '../lib/git.mjs'
@@ -287,6 +288,55 @@ test('点名选材也跳过仍在运行的会话：点名正在跑的会话只�
     assert.deepEqual(mixed.skippedRunning, ['s-run.md'])
     const unknown = selectPending({ memoriaDir: t.memoriaDir, state: emptyState(), liveRunningIds: running, onlySessions: ['s-nope'] })
     assert.deepEqual(unknown.missing, ['s-nope'])
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('证据检索：按笔记关键词从原文分块命中相关片段并限长，不返回整份原文', () => {
+  const raw = [
+    '# 会话原文', '', '## 身份卡', '', '- 会话号：s-ev', '', '## 记录', '',
+    '<!-- ams:seq=1 | type=user/message | time=2026-12-01T02:00:00.000Z -->',
+    '### [2026-12-01 10:00] 主人', '', '集成测试需要设置 FOO=1 才能连对环境。', '',
+    '<!-- ams:seq=2 | type=tool/result | time=2026-12-01T02:01:00.000Z -->',
+    '### [2026-12-01 10:01] 工具结果：pwsh', '', `${'无关日志'.repeat(2000)}FOO-END`, '',
+    '<!-- ams:seq=3 | type=assistant/message | time=2026-12-01T02:02:00.000Z -->',
+    '### [2026-12-01 10:02] 可可娜', '', '记下：FOO=1 连接规则。', '',
+  ].join('\n')
+  const notes = '# 规则\n\n来源会话：s-ev\n\n## 规则\n\n集成测试需要设置 FOO=1。\n\n依据：seq=1。\n'
+  const blocks = parseRecordBlocks(raw)
+  assert.deepEqual(blocks.map((b) => b.seq), [1, 2, 3])
+  const ev = extractEvidence(raw, notes, { maxChars: 1200 })
+  assert.equal(ev.blocks > 0, true)
+  assert.equal(ev.text.includes('FOO=1'), true)
+  assert.match(ev.text, /seq=[123]/)
+  assert.equal(ev.chars <= 1200, true)
+  assert.equal(ev.text.length < raw.length / 2, true)
+  const none = extractEvidence(raw, '来源会话：s-ev\n\n完全不存在关键词XYZ\n', { maxChars: 1200 })
+  assert.equal(none.text, '')
+})
+
+test('analyzer 上下文：按来源会话机械附本场笔记与证据片段，成本按笔记+证据而不是原文全文', () => {
+  const t = makeMemoria()
+  try {
+    const rawFile = writeRawSession(t.memoriaDir, 's-ev', { body: `集成测试需要设置 FOO=1。${'无关内容'.repeat(3000)}` })
+    mkdirSync(join(t.memoriaDir, 'Memory notes', '主题'), { recursive: true })
+    writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', '规则.md'), '# 规则\n\n来源会话：s-ev\n\n集成测试需要设置 FOO=1。\n', 'utf8')
+    const map = noteFilesBySession(t.memoriaDir)
+    assert.deepEqual(map.get('s-ev'), ['主题/规则.md'])
+    const ctx = prepareAnalyzerContext({ memoriaDir: t.memoriaDir, rec: { sessionId: 's-ev', file: rawFile }, noteFiles: map.get('s-ev') })
+    assert.equal(ctx.notes.length, 1)
+    assert.equal(ctx.notesText.includes('集成测试需要设置 FOO=1'), true)
+    assert.equal(ctx.evidenceText.includes('seq=0'), true)
+    assert.equal(ctx.workBytes < 16000, true)
+    const rawSize = readFileSync(rawFile).length
+    assert.equal(ctx.workBytes < rawSize / 2, true)
+    const spec = { provider: 'p', model: 'm', pricing: { input_cny_per_million: 1, output_cny_per_million: 1 } }
+    const byWork = estimateRun({ records: [{ bytes: rawSize, workBytes: ctx.workBytes }], models: { analyzer: spec, organizer: spec }, batchSize: 20 })
+    const byRaw = estimateRun({ records: [{ bytes: rawSize }], models: { analyzer: spec, organizer: spec }, batchSize: 20 })
+    const expectWork = estimateRun({ records: [{ bytes: ctx.workBytes }], models: { analyzer: spec, organizer: spec }, batchSize: 20 })
+    assert.equal(byWork.total, expectWork.total)
+    assert.equal(byWork.total < byRaw.total, true)
   } finally {
     t.cleanup()
   }

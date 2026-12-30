@@ -38,7 +38,7 @@ export function resolveAmsDir(env = process.env, home = homedir()) {
 export function loadCore(amsDir) {
   const libDir = join(amsDir, 'lib')
   const binDir = join(amsDir, 'bin')
-  const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'policy', 'dreaming']
+  const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'policy', 'evidence', 'dreaming']
   // Node 的 require(ESM) 有独立的 ESM 模块缓存，单删 require.cache 不会重新读文件；
   // 因此把整套核心 lib（含 bin/wiki_checks.py 确定性检查正本）按内容哈希复制到版本化目录再 require：
   // 内容变了路径就变，热重载即读到新核心。
@@ -176,7 +176,7 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
   const tool = {
     name: 'dreaming',
     host: 'independent',
-    description: '发起 AMS 记忆整理（Dreaming）。用户说「整理一下记忆」时调用。默认不传参数：只处理被普通笔记 `来源会话：` 标注、截至此刻已结束且尚未被 Dreaming 整理过的会话（主会话与子会话同规则；约 20 份一批，每份一个 analyzer，全部完成后 organizer 整理一次）；没有笔记的会话不进自动整理；没有就返回没有待整理的新会话，不做全库体检。只有用户在本次明确点名了会话号或原文文件名时才传 sessions（手动点名不受笔记来源限制）。每晚自动整理由插件自己安排，不要用 schedule 工具另建。',
+    description: '发起 AMS 记忆整理（Dreaming）。用户说「整理一下记忆」时调用。默认不传参数：只处理被普通笔记 `来源会话：` 标注、截至此刻已结束且尚未被 Dreaming 整理过的会话（主会话与子会话同规则；约 20 份一批；每份一个 analyzer 只依据平台机械附带的笔记与原文证据片段核对该场笔记，不要求通读原文；全部完成后 organizer 只从笔记整理一次上层文件）；没有笔记的会话不进自动整理；没有就返回没有待整理的新会话，不做全库体检。只有用户在本次明确点名了会话号或原文文件名时才传 sessions（手动点名不受笔记来源限制）。每晚自动整理由插件自己安排，不要用 schedule 工具另建。',
     parameters: {
       type: 'object',
       properties: {

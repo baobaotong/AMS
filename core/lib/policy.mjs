@@ -1,7 +1,7 @@
 // AMS 共享核心：读写权限纯策略（宿主无关，不依赖 DSH）。
 // 口径（v0.4 §4.6 / §5，主人确认 2026-12-30）：
 //   - 普通会话：只能写 Memory notes/**；wiki/_index.md/MEMORY.md/Dreaming/配置/原文只读。
-//   - Dreaming analyzer：Memory notes/**、Memory wiki/**（含根 _index.md）；不能写 MEMORY.md、原文、配置。
+//   - Dreaming analyzer：只写 Memory notes/**（核验/补充本场笔记）；不能写 Memory wiki/、_index.md、MEMORY.md、原文、配置。
 //   - Dreaming organizer：Memory notes/**、Memory wiki/**（含根 _index.md）、MEMORY.md；仍不能写原文/配置。
 //   - 知识 wiki 建库角色（仅用户主动发起）：只写 Memory wiki/<库名>/**；organizer 另可写根 Memory wiki/_index.md；
 //     库内 schema.md 建库期间只读；不能写其他知识库/经验 wiki 页/notes/MEMORY.md/原文/Dreaming/配置。
@@ -69,7 +69,6 @@ export function createWritePolicy({ memoriaDir, role = 'session', library = null
     // lead 不写任何文件（工作流由平台执行）
   } else if (role === 'dreaming-analyzer') {
     addDir('Memory notes')
-    addDir('Memory wiki')
   } else if (role === 'dreaming-organizer') {
     addDir('Memory notes')
     addDir('Memory wiki')

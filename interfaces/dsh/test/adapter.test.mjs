@@ -436,7 +436,7 @@ test('loadCore 热重载：核心模块升级后再次加载能读到新导出�
     mkdirSync(libDir, { recursive: true })
     mkdirSync(join(t.dir, 'bin'), { recursive: true })
     writeFileSync(join(t.dir, 'bin', 'wiki_checks.py'), '# harmless probe\n', 'utf8')
-    const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'policy', 'dreaming']
+    const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'policy', 'evidence', 'dreaming']
     for (const name of names) {
       writeFileSync(join(libDir, `${name}.mjs`), name === 'report' ? 'export const RELOAD_VERSION = 1\n' : 'export {}\n', 'utf8')
     }
@@ -582,8 +582,9 @@ test('权限守门 tools.guard：普通会话记忆实例内只许写 Memory not
     assert.equal(guard({ name: 'apply_patch', agent: mainAgent, arguments: { input: notesPatch } }), undefined)
     // 普通主会话的 shell 残留限制不在本守门（文档明示）；受限角色一律拒绝
     assert.equal(guard({ name: 'pwsh', agent: mainAgent, arguments: {} }), undefined)
-    // Dreaming analyzer：可写 notes/wiki，不可写 MEMORY.md，禁 shell/代码工具
-    assert.equal(guard({ name: 'write', agent: dreamAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', 'a.md') } }), undefined)
+    // Dreaming analyzer：只写 notes，不可写 wiki/索引/MEMORY.md，禁 shell/代码工具
+    assert.equal(guard({ name: 'write', agent: dreamAgent, arguments: { file_path: join(memoriaDir, 'Memory notes', 'a.md') } }), undefined)
+    assert.match(guard({ name: 'write', agent: dreamAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', 'a.md') } }), /AMS 权限拒绝/)
     assert.match(guard({ name: 'write', agent: dreamAgent, arguments: { file_path: join(memoriaDir, 'MEMORY.md') } }), /AMS 权限拒绝/)
     assert.match(guard({ name: 'pwsh', agent: dreamAgent, arguments: {} }), /受限角色 dreaming-analyzer 禁止使用 shell\/代码工具 pwsh/)
     assert.match(guard({ name: 'cua_run_code', agent: dreamAgent, arguments: {} }), /受限角色 dreaming-analyzer 禁止/)

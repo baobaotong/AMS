@@ -99,6 +99,7 @@
    - 若「已花实际费用 + 本批预估 > 封顶」→ 中途停下（剩余会话保持待整理，列为失败明细「预算闸挡下未运行」）。
    - 本批会话标 `running` 写 state。
    - 对每份记录并行调用 `hostOps.runRole('analyzer', 角色系统提示词, {sessionId, recordFile, batchIndex, index, taskMessage})`；`ok` 要求 `ok === true` 且文本非空，`summary` 只记录不落盘。角色系统提示词＝模板只填 `MEMORIA_PATH`；`taskMessage` 才带本记录路径、会话号与批次。
+   - 结构性兜底（不靠提示词自觉）：`taskMessage` 由引擎机械附带 `Memory notes/NOTES.md` 原文与主题笔记文件清单；每批 analyzer 前对 `Memory notes/`、本批原文、`MEMORY.md` 做内容快照，analyzer 结束后逐字节核对，越权改写/删除即恢复原内容并判该批 analyzer 失败；organizer 前再对 `Memory notes/`、本批原文做快照并核对（organizer 允许改 `MEMORY.md`）。
    - 全部 analyzer 返回（无论个别失败）后，记下整理前 `MEMORY.md` 原文，调用一次 `hostOps.runRole('organizer', 角色系统提示词, {batchIndex, index:'organizer', taskMessage})`；`taskMessage` 带本批范围与统计。
    - organizer 校验：必须 `ok` 且输出能解析出 `{index_entries:number, changes:array}`（整段/最后一行/首尾花括号依次尝试）；然后 `readMemory` 必须 `ok`（非空、≤200 行、≤25600 字节）；`lintWiki` 必须 `ok`（无问题）。任一不过 → **原子恢复整理前 `MEMORY.md`**，本批所有会话标 `failed`（analyzer 成功的写 organizer 失败原因；失败的写两个原因），`organizerDone=false`；已写入的 notes/wiki 保留不删。
    - 成功：analyzer 成功的标 `organized`（`organized_bytes=rec.bytes`、`attempts+1`、`last_error` 删除），失败的标 `failed`（analyzer 原因）；累计 `changes`、更新 `indexEntries`；记录本批是否让 `MEMORY.md` 行数/字节数变少（`slimmed`）。

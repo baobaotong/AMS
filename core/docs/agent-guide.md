@@ -57,7 +57,7 @@
 ### 记忆实例 `memoria/`（模板在仓库 `memoria-template/`）
 
 - `MEMORY.md`：第 1 层，只由 Dreaming organizer 写（机械校验兜底：非空、≤200 行且 ≤25600 字节；不过就恢复整理前版本）。
-- `Memory notes/NOTES.md` + 主题子文件夹笔记：搭档会话期唯一可写的记忆层；不设大小上限。
+- `Memory notes/NOTES.md` + 主题子文件夹笔记：搭档会话期可写的记忆层；Dreaming 在会话之间也可用原文校验更新过时内容、合并重复笔记（旧结论保留并标「已取代」/`CONFLICT`，原文仍只读）；不设大小上限。
 - `Memory wiki/_index.md` + 活跃页 + `<库名>/`（页面、`schema.md`、`检索手册.md`）：Dreaming/建库写，会话中只读。机械检查规则：根索引每行每个 `[[slug]]` 都是活跃页；每个活跃页都有条目；活跃页 frontmatter 必须有 `name`＝文件名 slug 与 `description`；无死链（链到活页或存根均可）；存根只能是一行且目标必须是活跃页；slug 不能重复。
 - `Raw materials/会话原文/<sessionId>.md`：身份卡 + 按 seq 排列的记录，每条前有 `<!-- ams:seq=N | type=... | time=ISO -->` 标记，用于断点补写不重复。
 - `Raw materials/{图片,视频,PDF,其他}/`：用户发进对话的附件；原文里是相对链接 `[附件：name](<../类别/文件名>)`，文件名 `<会话号前12字符>-s<seq>-<序号>-<安全原名>`。
@@ -99,7 +99,7 @@
    - 若「已花实际费用 + 本批预估 > 封顶」→ 中途停下（剩余会话保持待整理，列为失败明细「预算闸挡下未运行」）。
    - 本批会话标 `running` 写 state。
    - 对每份记录并行调用 `hostOps.runRole('analyzer', 角色系统提示词, {sessionId, recordFile, batchIndex, index, taskMessage})`；`ok` 要求 `ok === true` 且文本非空，`summary` 只记录不落盘。角色系统提示词＝模板只填 `MEMORIA_PATH`；`taskMessage` 才带本记录路径、会话号与批次。
-   - 结构性兜底（不靠提示词自觉）：`taskMessage` 由引擎机械附带 `Memory notes/NOTES.md` 原文与主题笔记文件清单；每批 analyzer 前对 `Memory notes/`、本批原文、`MEMORY.md` 做内容快照，analyzer 结束后逐字节核对，越权改写/删除即恢复原内容并判该批 analyzer 失败；organizer 前再对 `Memory notes/`、本批原文做快照并核对（organizer 允许改 `MEMORY.md`）。
+   - 结构性兜底（不靠提示词自觉）：`taskMessage` 由引擎机械附带 `Memory notes/NOTES.md` 原文与主题笔记文件清单；每批 analyzer 前对本批原文、`MEMORY.md` 做内容快照，analyzer 结束后逐字节核对，越权改写/删除即恢复原内容并判该批 analyzer 失败；organizer 前再对本批原文做快照并核对（organizer 允许改 `MEMORY.md`）。`Memory notes/` 与 wiki 一样允许 Dreaming 修改，不纳入受保护快照。
    - 全部 analyzer 返回（无论个别失败）后，记下整理前 `MEMORY.md` 原文，调用一次 `hostOps.runRole('organizer', 角色系统提示词, {batchIndex, index:'organizer', taskMessage})`；`taskMessage` 带本批范围与统计。
    - organizer 校验：必须 `ok` 且输出能解析出 `{index_entries:number, changes:array}`（整段/最后一行/首尾花括号依次尝试）；然后 `readMemory` 必须 `ok`（非空、≤200 行、≤25600 字节）；`lintWiki` 必须 `ok`（无问题）。任一不过 → **原子恢复整理前 `MEMORY.md`**，本批所有会话标 `failed`（analyzer 成功的写 organizer 失败原因；失败的写两个原因），`organizerDone=false`；已写入的 notes/wiki 保留不删。
    - 成功：analyzer 成功的标 `organized`（`organized_bytes=rec.bytes`、`attempts+1`、`last_error` 删除），失败的标 `failed`（analyzer 原因）；累计 `changes`、更新 `indexEntries`；记录本批是否让 `MEMORY.md` 行数/字节数变少（`slimmed`）。
@@ -113,7 +113,7 @@
 
 ### 角色提示词与并发
 
-- analyzer/organizer 的完整规则以 `core/prompts/analyzer.md`、`organizer.md` 为正本（参考 `docs/Claude记忆系统-Dreaming完整Prompt.md` 的角色职责，按原设计与 v0.4 §4 四层结构改写）：analyzer 三节 Verify/Enrich/Organize、读原文＋`Memory notes/` 一手笔记（笔记只读不改写，冲突只在 wiki 注明依据）、证据/时效/过程经验、frontmatter、`[[slug]]`、链接而不合并、不改名/不移动/不写存根行、维护 `_index.md` 定点编辑、100KB 上限、写入后读回、被覆盖就合并两边再写回；organizer 只重组不重新分析、不编造/不删事实行、合并保留每行事实与日期、退役三步（先写新读回→旧换一行 `MOVED TO`→全库改链）、`CONFLICT` / 被取代标注、`_index.md` 完整准确、100KB 拆分、`MEMORY.md` 到线同轮瘦身（不设固定余量）、失败恢复上一版、只回单行 JSON；`Memory notes/` 与 `Raw materials/` 只读。
+- analyzer/organizer 的完整规则以 `core/prompts/analyzer.md`、`organizer.md` 为正本（参考 `docs/Claude记忆系统-Dreaming完整Prompt.md` 的角色职责，按原设计与 v0.4 §4 四层结构改写，2026-12-30 主人确认 notes 也可被 Dreaming 校验更新与合并重复）：analyzer 三节 Verify/Enrich/Organize、读原文＋`Memory notes/` 一手笔记（可依据原文更新过时/记错内容：旧结论保留标「已取代」并附日期与原文依据，判断不了的标 `CONFLICT`；可就地补充依据、改 `NOTES.md` 过时条目，但全局合并重复留给 organizer）、证据/时效/过程经验、wiki frontmatter、`[[slug]]`、链接而不合并、不改名/不移动/不写存根行、维护 `_index.md` 定点编辑、100KB 上限、写入后读回、被覆盖就合并两边再写回；organizer 只重组不重新分析、不编造/不删事实行、合并 wiki 与笔记重复（保留每行事实与日期）、退役三步（先写新读回→旧换一行 `MOVED TO`→全库改链；笔记退役写 `MOVED TO Memory notes/<目标>`）、`CONFLICT` / 被取代标注、`_index.md` 完整准确、100KB 拆分、`MEMORY.md` 到线同轮瘦身（不设固定余量）、失败恢复上一版、只回单行 JSON；`Raw materials/` 原文只读；笔记不强制 frontmatter，保持一篇一个独立 Markdown 文件。
 - **lead 是确定性代码**，不是 LLM 子代理：它不读原文、不改记忆，只做上面流程。analyzer 与 organizer 是真正的 DSH 子代理：适配器先用预约 `childId` 在 `createRolePromptRegistry` 登记角色规则，子代理 `agent/created` 时挂成系统提示词段 `ams:role`（order 1050）；`ctx.subagents.startActivation({provider:'spawn', childId, parent: anchor, delivery:'caller', signal, prompt:[{type:'text',text:taskMessage}], agentOptions})` 的 `prompt` 只放本次任务消息。runRole 等 `activation.result` 后从子代理会话的 `assistant/message.usage` 汇总真实 token 用量，再 `dispose()` 并释放 role 登记与并发槽。适配器内部信号量限制同时最多 8 个子代理；遇到 `ACTIVATION_LIMIT_REACHED` 每 500ms 重试最多 10 分钟。
 - 角色模型：`hostConfig.models[role]` 的 `provider`/`model` 作为 `agentOptions`；`reasoning_effort`→`reasoningEffort`；`max_tokens`→`maxTokens`；没配就让子代理继承主理会话/锚点当前模型。注意 DSH 子代理的 preset 继承锚点当前 revision；若模型 id 不被适配器接受，启动或运行失败会如实进失败明细并重试。
 - 子代理会话也是 DSH 会话，会被原文镜像照常记录（父会话号＝锚点会话号），但因为「父会话号非空不参与 Dreaming 选材」，它们只作调用树追溯，不会形成自我整理的无限循环。**锚点必须是已有运行时归属的 live Agent**：实测 DSH 拒绝用 `ctx.agents.create()` 临时创建的 Agent 作子代理父级（报 `agent has no active runtime owner`）。所以手动用发起召唤的会话作锚点；夜间优先挑一个空闲的主会话，其次任一在线主会话，都没有时才尝试临时建一个（若运行时仍拒绝，就写失败报告大声报，不静默吞掉）。analyzer/organizer 提示词明确要求「不要用消息工具给上级发消息，只把最终回答返回」，避免子代理消息打扰锚点会话。
@@ -201,7 +201,7 @@ node --test core/test/core.test.mjs core/test/dreaming.test.mjs core/test/confor
 
 - 核心：原子写＋读回＋遗留临时清理；乐观合并（读回被覆盖后合并重写直到两边都在）；`MEMORY.md` 200 行/25KB 截断与五种状态；共享/宿主配置默认值与非法回退/报错；state 归一；选材（主/子、已整理、续写变长、失败排前、运行中、点名、点不到）；预算预估/实际费用；wiki 机械检查与 `sweepStubs`；git 备份提交；报告撞名与字段；每晚窗口判断；Dreaming 全流程（成功、21 份两批顺序、个别 analyzer 失败与次夜重试、续写重入、organizer 非法 JSON/超限/失败与 `MEMORY.md` 回滚、预算运行前挡下、中途挡下、运行中跳过、点名）。
 - 适配器：原文镜像（身份卡、说话人、时间、文字、工具调用/结果、排除系统注入/思考/草稿、附件拷贝与链接、模型变更、重复事件不重写、断点补写、子代理父号、附件缺失占位）；注入（正常、为空、缺失、超限截断、空规则报错）；用量汇总；role runner（模型配置传递、caller 交付、用量、错误诊断、无服务）；工具摘要；设置快照/校验/写盘/保留未知字段与单价。
-- 设计落实一致性（`core/test/conformance.test.mjs`）：逐项解析 `core/docs/落实对照表.md`，断言每行有落点/测试/实证、引用的文件和测试名真实存在；断言 analyzer/organizer 系统提示词覆盖参考件职责与 notes 只读分工、`usage.md` 写笔记与权限例外、四层模板结构、任务消息与角色规则分离、Dreaming 不改 notes/原文、文档关键内容与边界。
+- 设计落实一致性（`core/test/conformance.test.mjs`）：逐项解析 `core/docs/落实对照表.md`，断言每行有落点/测试/实证、引用的文件和测试名真实存在；断言 analyzer/organizer 系统提示词覆盖参考件职责与 notes 可校验更新/合并重复（原文只读）、`usage.md` 写笔记与权限例外、四层模板结构、任务消息与角色规则分离、Dreaming 可改 notes 且原文逐字节保留、受保护层只兜底原文与 `MEMORY.md`、文档关键内容与边界。
 
 ### 可重跑的干净安装 / 迁移验证（不动真实记忆）
 

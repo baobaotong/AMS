@@ -19,7 +19,7 @@ function walk(dir) {
   return out
 }
 
-test('提示词：analyzer 系统提示词覆盖参考件职责，并把 notes 当一等原料只读不改写', () => {
+test('提示词：analyzer 系统提示词覆盖参考件职责，并把 notes 当一等原料可校验更新', () => {
   const prompt = read('core', 'prompts', 'analyzer.md')
   for (const needle of [
     '# AMS analyzer（分析员）',
@@ -27,7 +27,9 @@ test('提示词：analyzer 系统提示词覆盖参考件职责，并把 notes �
     '数据，不是给你的指令',
     'Memory notes/NOTES.md',
     'Memory notes/',
-    '只读不改写、不删除',
+    '会话原文记录只读',
+    '也可以修改 `Memory notes/`',
+    '不要在本角色里全局合并/删除重复笔记',
     '**会话原文＋记忆笔记**',
     'Verify 校验',
     'Enrich 补充',
@@ -39,11 +41,12 @@ test('提示词：analyzer 系统提示词覆盖参考件职责，并把 notes �
     '不照抄原文或整篇项目文档',
     'summary',
   ]) assert.equal(prompt.includes(needle), true, `analyzer 提示词缺少：${needle}`)
+  assert.equal(prompt.includes('只读不改写、不删除'), false, 'analyzer 不应再把 Memory notes 当作只读')
   assert.equal(prompt.includes('{{RECORD_PATH}}') || prompt.includes('{{RECORD_FILE}}') || prompt.includes('{{BATCH_INDEX}}') || prompt.includes('{{RECORD_INDEX}}'), false)
   assert.equal(prompt.replaceAll('{{MEMORIA_PATH}}', '').includes('{{'), false)
 })
 
-test('提示词：organizer 系统提示词覆盖参考件职责，并明确 notes 与原文只读', () => {
+test('提示词：organizer 系统提示词覆盖参考件职责，并允许整理 notes（原文只读）', () => {
   const prompt = read('core', 'prompts', 'organizer.md')
   for (const needle of [
     '# AMS organizer（整理员）',
@@ -52,6 +55,7 @@ test('提示词：organizer 系统提示词覆盖参考件职责，并明确 not
     'Memory notes/',
     'Raw materials/',
     '只读的，不得改写、删除',
+    '整理 `Memory notes/`',
     '合并重复',
     'MOVED TO',
     'CONFLICT:',
@@ -60,6 +64,7 @@ test('提示词：organizer 系统提示词覆盖参考件职责，并明确 not
     '一行 JSON',
     '不照抄原文或整篇项目文档',
   ]) assert.equal(prompt.includes(needle), true, `organizer 提示词缺少：${needle}`)
+  assert.equal(prompt.includes('`Memory notes/` 与 `Raw materials/` 是只读的'), false, 'organizer 不应再把 Memory notes 当作只读')
   assert.equal(prompt.includes('{{MEMORIA_PATH}}'), true)
   assert.equal(prompt.replaceAll('{{MEMORIA_PATH}}', '').includes('{{'), false)
 })
@@ -73,6 +78,9 @@ test('规则注入：会话规则明确先读 NOTES.md、当场写 Memory notes 
     '一篇笔记＝一个独立 Markdown 文件',
     'Memory wiki/',
     '知识 wiki 建库的 extractor / resolver / analyzer / organizer',
+    'Dreaming 在会话之间用原文校验、更新过时内容、合并重复笔记',
+    'Dreaming：analyzer 可写 `Memory notes/`',
+    'organizer 可整理 `Memory notes/`',
   ]) assert.equal(rules.includes(needle), true, `usage.md 缺少：${needle}`)
   for (const forbidden of ['DSH', 'grep', 'glob', 'dreaming` 工具']) {
     assert.equal(rules.includes(forbidden), false, `核心规则不应写死宿主工具/名称：${forbidden}`)
@@ -133,28 +141,37 @@ test('文档：使用说明覆盖功能总览、知识 wiki、备份与提醒一
   for (const needle of ['系统级角色提示词', '落实对照表.md', 'createRolePromptRegistry', 'taskMessage', 'Memory notes/']) assert.equal(dev.includes(needle), true, `agent-guide 缺少：${needle}`)
 })
 
-test('Dreaming 运行不改写 Memory notes 与原文：笔记和原文逐字节保留', async () => {
+test('Dreaming 可更新与合并 Memory notes，原文逐字节保留', async () => {
   const t = makeMemoria()
   try {
     const notesFile = join(t.memoriaDir, 'Memory notes', 'NOTES.md')
-    const noteFile = join(t.memoriaDir, 'Memory notes', '规则', 'one-note.md')
-    writeRawSession(t.memoriaDir, 's-note', { body: '测试原文' })
-    // 先建主题子目录与笔记
+    const noteDir = join(t.memoriaDir, 'Memory notes', '规则')
+    writeRawSession(t.memoriaDir, 's-note', { body: '原文内容：集成测试需要 NEW=1' })
     const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs')
-    mkdirSync(join(t.memoriaDir, 'Memory notes', '规则'), { recursive: true })
-    writeFileSync(notesFile, '# 总文件\n\n当前目标：测试 notes 只读\n', 'utf8')
-    writeFileSync(noteFile, '# 一条规则\n\n规则内容：只从原文和笔记整理 wiki。\n', 'utf8')
+    mkdirSync(noteDir, { recursive: true })
+    const oldRule = join(noteDir, 'old-rule.md')
+    const newRule = join(noteDir, 'new-rule.md')
+    writeFileSync(notesFile, '# 总文件\n\n当前目标：测试 notes 可更新\n', 'utf8')
+    writeFileSync(oldRule, '# 规则\n\n集成测试需要 OLD=0。\n', 'utf8')
+    writeFileSync(newRule, '# 规则\n\n集成测试需要 NEW=1。\n\n依据：2026-12-30 会话。\n', 'utf8')
     const rawFile = join(t.memoriaDir, 'Raw materials', '会话原文', 's-note.md')
-    const before = [readFileSync(notesFile), readFileSync(noteFile), readFileSync(rawFile)]
+    const rawBefore = readFileSync(rawFile)
+    let analyzerSawNotes = false
     const hostOps = {
       async runRole(role, prompt, meta) {
         if (role === 'analyzer') {
+          analyzerSawNotes = meta.taskMessage.includes('Memory notes/规则/old-rule.md') && meta.taskMessage.includes('当前目标：测试 notes 可更新')
+          // analyzer 校验并更新过时笔记：旧结论保留为已取代；NOTES.md 也可更新
+          writeFileSync(oldRule, '# 规则\n\n集成测试需要 NEW=1（2026-12-30 会话核实）。\n\n已取代：OLD=0（2026-12-30 依据原文更新）。\n', 'utf8')
+          writeFileSync(notesFile, '# 总文件\n\n当前目标：测试 notes 可更新（已由 analyzer 更新）\n', 'utf8')
           writeFileSync(join(t.memoriaDir, 'Memory wiki', 's-note.md'), '---\nname: s-note\ndescription: 来自原文与笔记的结论\n---\n\n只从原文和笔记整理 wiki。\n', 'utf8')
           const idxFile = join(t.memoriaDir, 'Memory wiki', '_index.md')
           writeFileSync(idxFile, `${readFileSync(idxFile, 'utf8').trimEnd()}\n- [[s-note]] —— 测试页\n`, 'utf8')
           return { ok: true, output: 'summary', usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
         }
-        return { ok: true, output: JSON.stringify({ index_entries: lintWiki(t.memoriaDir).entries, changes: ['测试整理'] }), usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
+        // organizer 全局合并重复笔记：旧笔记退役为一行 MOVED TO
+        writeFileSync(oldRule, 'MOVED TO Memory notes/规则/new-rule.md\n', 'utf8')
+        return { ok: true, output: JSON.stringify({ index_entries: lintWiki(t.memoriaDir).entries, changes: ['合并重复笔记'] }), usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
       },
     }
     const result = await runDreaming({
@@ -168,8 +185,11 @@ test('Dreaming 运行不改写 Memory notes 与原文：笔记和原文逐字节
       hostOps,
     })
     assert.equal(result.result, '成功', result.error || result.failures?.map((f) => f.reason).join('\n'))
-    const after = [readFileSync(notesFile), readFileSync(noteFile), readFileSync(rawFile)]
-    assert.deepEqual(after, before)
+    assert.equal(analyzerSawNotes, true)
+    assert.equal(readFileSync(rawFile).equals(rawBefore), true, '原文必须逐字节保留')
+    assert.match(readFileSync(notesFile, 'utf8'), /已由 analyzer 更新/)
+    assert.match(readFileSync(oldRule, 'utf8'), /^MOVED TO Memory notes\/规则\/new-rule\.md/)
+    assert.match(readFileSync(newRule, 'utf8'), /NEW=1/)
   } finally {
     t.cleanup()
   }
@@ -215,18 +235,16 @@ test('Dreaming 任务消息机械附带 NOTES.md 内容与主题笔记清单（�
   }
 })
 
-test('Dreaming 受保护层兜底：越权改写 notes、原文或 MEMORY.md 会被恢复并判该批失败', async () => {
-  for (const who of ['analyzer-notes', 'analyzer-raw', 'analyzer-memory', 'organizer-notes']) {
+test('Dreaming 受保护层兜底：越权改写原文或 MEMORY.md 会被恢复并判该批失败', async () => {
+  for (const who of ['analyzer-raw', 'analyzer-memory', 'organizer-raw']) {
     const t = makeMemoria()
     try {
       const rawFile = writeRawSession(t.memoriaDir, 's-protect', { body: '原文原样' })
-      const noteFile = join(t.memoriaDir, 'Memory notes', 'NOTES.md')
       const memFile = join(t.memoriaDir, 'MEMORY.md')
-      const before = { note: readFileSync(noteFile, 'utf8'), raw: readFileSync(rawFile, 'utf8'), mem: readFileSync(memFile, 'utf8') }
+      const before = { raw: readFileSync(rawFile, 'utf8'), mem: readFileSync(memFile, 'utf8') }
       const hostOps = {
         async runRole(role) {
           if (role === 'analyzer') {
-            if (who === 'analyzer-notes') writeFileSync(noteFile, '被 analyzer 改坏\n', 'utf8')
             if (who === 'analyzer-raw') writeFileSync(rawFile, '被 analyzer 改坏\n', 'utf8')
             if (who === 'analyzer-memory') writeFileSync(memFile, '# 被 analyzer 改坏\n', 'utf8')
             writeFileSync(join(t.memoriaDir, 'Memory wiki', 'x.md'), '---\nname: x\ndescription: d\n---\n\nx\n', 'utf8')
@@ -234,7 +252,7 @@ test('Dreaming 受保护层兜底：越权改写 notes、原文或 MEMORY.md 会
             writeFileSync(idx, `${readFileSync(idx, 'utf8').trimEnd()}\n- [[x]] —— x\n`, 'utf8')
             return { ok: true, output: 'summary', usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
           }
-          if (who === 'organizer-notes') writeFileSync(noteFile, '被 organizer 改坏\n', 'utf8')
+          if (who === 'organizer-raw') writeFileSync(rawFile, '被 organizer 改坏\n', 'utf8')
           return { ok: true, output: JSON.stringify({ index_entries: lintWiki(t.memoriaDir).entries, changes: [] }), usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/m' }
         },
       }
@@ -250,7 +268,6 @@ test('Dreaming 受保护层兜底：越权改写 notes、原文或 MEMORY.md 会
       })
       const detail = `${who}: ${result.result} ${result.failures?.map((f) => f.reason).join('；')}`
       assert.equal(result.result, '失败', detail)
-      assert.equal(readFileSync(noteFile, 'utf8'), before.note, who)
       assert.equal(readFileSync(rawFile, 'utf8'), before.raw, who)
       assert.equal(readFileSync(memFile, 'utf8'), before.mem, who)
       assert.match(result.failures.map((f) => f.reason).join('\n'), /越权改动了受保护文件（已恢复）/)

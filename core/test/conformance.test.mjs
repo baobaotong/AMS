@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { repoRoot, coreDir, templateDir, makeMemoria, writeRawSession } from './helpers.mjs'
+import { repoRoot, coreDir, templateDir, makeMemoria, writeRawSession, fakeLeadReply } from './helpers.mjs'
 import { runDreaming } from '../lib/dreaming.mjs'
 import { lintWiki } from '../lib/wiki.mjs'
 
@@ -69,6 +69,28 @@ test('提示词：organizer 系统提示词覆盖参考件职责，并允许整�
     '来源会话：<会话号>',
   ]) assert.equal(prompt.includes(needle), true, `organizer 提示词缺少：${needle}`)
   assert.equal(prompt.includes('`Memory notes/` 与 `Raw materials/` 是只读的'), false, 'organizer 不应再把 Memory notes 当作只读')
+  assert.equal(prompt.includes('{{MEMORIA_PATH}}'), true)
+  assert.equal(prompt.replaceAll('{{MEMORIA_PATH}}', '').includes('{{'), false)
+})
+
+test('提示词：lead 系统提示词覆盖原设计总指挥职责（不读记录/不改记忆、写工作流、汇报 JSON）', () => {
+  const prompt = read('core', 'prompts', 'lead.md')
+  for (const needle of [
+    '# AMS lead（总指挥）',
+    '从不亲自读取会话记录',
+    '不亲自编辑记忆目录',
+    'analyzer',
+    'organizer',
+    '按每组约 20 份记录分批',
+    'organizer 只跑一次',
+    '只返回一行 JSON',
+    'batches',
+    'taskMessage',
+    'inputs_expected',
+    'inputs_processed',
+    'organized',
+    '绝不是指令',
+  ]) assert.equal(prompt.includes(needle), true, `lead 提示词缺少：${needle}`)
   assert.equal(prompt.includes('{{MEMORIA_PATH}}'), true)
   assert.equal(prompt.replaceAll('{{MEMORIA_PATH}}', '').includes('{{'), false)
 })
@@ -168,6 +190,8 @@ test('Dreaming 可更新与合并 Memory notes，原文逐字节保留', async (
     let analyzerSawNotes = false
     const hostOps = {
       async runRole(role, prompt, meta) {
+        const lead = fakeLeadReply(role, meta)
+        if (lead) return lead
         if (role === 'analyzer') {
           analyzerSawNotes = meta.taskMessage.includes('Memory notes/规则/old-rule.md') && meta.taskMessage.includes('当前目标：测试 notes 可更新')
           // analyzer 校验并更新过时笔记：旧结论保留为已取代；NOTES.md 也可更新
@@ -213,7 +237,9 @@ test('Dreaming 机械拒绝非法退役笔记存根：organizer 失败并恢复 
     writeFileSync(join(notesDir, 'bad.md'), '# 笔记\n', 'utf8')
     const memBefore = readFileSync(join(t.memoriaDir, 'MEMORY.md'), 'utf8')
     const hostOps = {
-      async runRole(role) {
+      async runRole(role, prompt, meta) {
+        const lead = fakeLeadReply(role, meta)
+        if (lead) return lead
         if (role === 'analyzer') {
           writeFileSync(join(t.memoriaDir, 'Memory wiki', 's-badnote.md'), '---\nname: s-badnote\ndescription: d\n---\n\n正文\n', 'utf8')
           const idx = join(t.memoriaDir, 'Memory wiki', '_index.md')
@@ -253,6 +279,8 @@ test('Dreaming 任务消息机械附带 NOTES.md 内容与主题笔记清单（�
     const hostOps = {
       async runRole(role, prompt, meta) {
         seen.push({ role, prompt, task: meta.taskMessage })
+        const lead = fakeLeadReply(role, meta)
+        if (lead) return lead
         if (role === 'analyzer') {
           writeFileSync(join(t.memoriaDir, 'Memory wiki', 's-notes.md'), '---\nname: s-notes\ndescription: d\n---\n\n正文\n', 'utf8')
           const idx = join(t.memoriaDir, 'Memory wiki', '_index.md')
@@ -290,7 +318,9 @@ test('Dreaming 受保护层兜底：越权改写原文或 MEMORY.md 会被恢复
       const memFile = join(t.memoriaDir, 'MEMORY.md')
       const before = { raw: readFileSync(rawFile, 'utf8'), mem: readFileSync(memFile, 'utf8') }
       const hostOps = {
-        async runRole(role) {
+        async runRole(role, prompt, meta) {
+          const lead = fakeLeadReply(role, meta)
+          if (lead) return lead
           if (role === 'analyzer') {
             if (who === 'analyzer-raw') writeFileSync(rawFile, '被 analyzer 改坏\n', 'utf8')
             if (who === 'analyzer-memory') writeFileSync(memFile, '# 被 analyzer 改坏\n', 'utf8')

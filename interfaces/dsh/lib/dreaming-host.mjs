@@ -68,7 +68,7 @@ export function createUsageTracker() {
 
 // 角色提示词的「系统级注入」登记表：runRole 先按预约的 childId 登记，插件在 agent/created
 // 时把角色规则挂成该子代理的系统提示词段落；任务消息只传本次记录路径与批次（与参考件 SYSTEM/USER 分家一致）。
-export function createRolePromptRegistry({ denyTools = [] } = {}) {
+export function createRolePromptRegistry({ denyTools = [], leadDenyTools = [] } = {}) {
   const pending = new Map()
   const byAgent = new Map()
   return {
@@ -94,9 +94,10 @@ export function createRolePromptRegistry({ denyTools = [] } = {}) {
           disposers.push(prompt.section({ name: 'ams:role', order: 1050, text: () => entry.text, interpolate: false }))
           // 受限角色（Dreaming / 知识 wiki 建库角色）禁用 shell 与代码执行类工具；
           // 用该子代理自己的 ctx.tools.restrict 让工具声明、查找、执行保持一致。
-          if (entry.restricted && denyTools.length > 0) {
+          const denyList = entry.role === 'dreaming-lead' ? leadDenyTools : denyTools
+          if (entry.restricted && denyList.length > 0) {
             try {
-              const disposer = agent.ctx.tools?.restrict?.({ deny: denyTools })
+              const disposer = agent.ctx.tools?.restrict?.({ deny: denyList })
               if (typeof disposer === 'function') disposers.push(disposer)
             } catch {
               // 宿主没有 tools 服务时由 tools.guard 兜底拒绝
@@ -207,7 +208,7 @@ export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usa
     try {
       const label = `AMS ${role} ${meta?.recordFile ?? (meta?.batchIndex ? `batch ${meta.batchIndex}` : '')}`.trim()
       if (rolePrompts && reservedChildId) {
-        const policyRole = role === 'organizer' ? 'dreaming-organizer' : (role === 'analyzer' ? 'dreaming-analyzer' : role)
+        const policyRole = role === 'organizer' ? 'dreaming-organizer' : (role === 'analyzer' ? 'dreaming-analyzer' : (role === 'lead' ? 'dreaming-lead' : role))
         rolePrompts.reserve(reservedChildId, prompt, { role: policyRole, restricted: true })
         reserved = true
       }

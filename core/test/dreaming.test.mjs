@@ -8,7 +8,7 @@ import { lintWiki } from '../lib/wiki.mjs'
 import { readMemory } from '../lib/memo.mjs'
 import { gitLogCount } from '../lib/git.mjs'
 import { estimateRun } from '../lib/cost.mjs'
-import { coreDir, makeMemoria, writeRawSession, rawSessionText } from './helpers.mjs'
+import { coreDir, makeMemoria, writeRawSession, rawSessionText, fakeLeadReply } from './helpers.mjs'
 
 const MODELS = {
   analyzer: { provider: 'p', model: 'analyzer-model', pricing: { input_cny_per_million: 1, output_cny_per_million: 1 } },
@@ -22,6 +22,12 @@ function makeFakeRoles(memoriaDir, options = {}) {
   const organizerMode = options.organizerMode ?? 'ok'
   async function runRole(role, prompt, meta = {}) {
     calls.push({ role, meta, prompt })
+    if (role === 'lead') {
+      if (options.leadMode === 'fail') return { ok: false, error: '模拟 lead 规划失败', output: '', usage: { inputTokens: 7, outputTokens: 0 }, model: 'p/lead-model' }
+      if (options.leadMode === 'badjson') return { ok: true, output: '我规划好了，但忘了给 JSON。', usage: { inputTokens: 7, outputTokens: 3 }, model: 'p/lead-model' }
+      if (options.leadMode === 'incomplete') return fakeLeadReply(role, meta, { incomplete: true })
+      return fakeLeadReply(role, meta)
+    }
     if (role === 'analyzer') {
       state.active += 1
       state.maxActive = Math.max(state.maxActive, state.active)
@@ -115,9 +121,19 @@ test('Dreaming 成功一轮：并行 analyzer → 全部完成后 organizer → 
     assert.match(report, /每模型|各模型 token 用量/)
     assert.doesNotMatch(report, /记录内容/)
     // analyzer 全部在 organizer 之前；analyzer 有并行
-    assert.deepEqual(fake.calls.map((c) => c.role), ['analyzer', 'analyzer', 'analyzer', 'organizer'])
+    assert.deepEqual(fake.calls.map((c) => c.role), ['lead', 'analyzer', 'analyzer', 'analyzer', 'organizer', 'lead'])
     assert.equal(fake.state.maxActive >= 2, true)
     assert.equal(fake.state.organizerWhileActive, false)
+    const leadPlanCall = fake.calls[0]
+    assert.equal(leadPlanCall.meta.phase, 'plan')
+    assert.equal(leadPlanCall.prompt.includes('总指挥'), true)
+    assert.equal(leadPlanCall.prompt.includes('从不亲自读取会话记录'), true)
+    assert.equal(leadPlanCall.meta.taskMessage.includes('s01.md'), true)
+    const leadReportCall = fake.calls.at(-1)
+    assert.equal(leadReportCall.meta.phase, 'report')
+    assert.equal(leadReportCall.meta.taskMessage.includes('"inputs_expected":3'), true)
+    assert.equal(first.leadReport.inputs_processed, 3)
+    assert.equal(first.leadReport.organized, true)
     // 角色规则走系统级模板（只填记忆目录）；每份 analyzer 的任务消息才带自己的原文路径与批次
     const analyzerPromptSeen = new Set()
     for (const call of fake.calls.filter((c) => c.role === 'analyzer')) {
@@ -131,10 +147,12 @@ test('Dreaming 成功一轮：并行 analyzer → 全部完成后 organizer → 
       assert.equal(call.meta.sessionId.startsWith('s'), true)
     }
     assert.equal(analyzerPromptSeen.size, 1)
-    const organizerCall = fake.calls.at(-1)
+    const organizerCall = fake.calls.find((c) => c.role === 'organizer')
     assert.equal(organizerCall.prompt.includes('{{'), false)
     assert.equal(organizerCall.prompt.includes('Memory notes/'), true)
+    assert.equal(organizerCall.meta.taskMessage.includes('请做全局整理'), true)
     assert.equal(organizerCall.meta.taskMessage.includes('analyzer 成功 3 份'), true)
+    assert.equal(fake.calls.filter((c) => c.role === 'analyzer').every((c) => c.meta.taskMessage.includes(`请处理 ${c.meta.recordFile}`)), true)
     // 状态、wiki、MEMORY、git
     const state = readState(t.memoriaDir).state
     for (const rec of records) {
@@ -180,12 +198,17 @@ test('分批：每批最多 20 份；所有批次的 analyzer 全部完成后 or
     const roles = fake.calls.map((c) => c.role)
     assert.equal(roles.filter((r) => r === 'analyzer').length, 21)
     assert.equal(roles.filter((r) => r === 'organizer').length, 1)
-    assert.deepEqual(roles.slice(0, 21), Array(21).fill('analyzer'))
-    assert.equal(roles[21], 'organizer')
-    assert.equal(fake.calls[20].meta.batchIndex, 2)
-    assert.equal(fake.calls[21].meta.batchIndex, 2)
-    assert.match(fake.calls[21].meta.taskMessage, /本轮共 2\/2 批/)
-    assert.match(fake.calls[21].meta.taskMessage, /analyzer 成功 21 份/)
+    assert.equal(roles[0], 'lead')
+    assert.deepEqual(roles.slice(1, 22), Array(21).fill('analyzer'))
+    assert.equal(roles[22], 'organizer')
+    assert.equal(roles[23], 'lead')
+    const analyzerCalls = fake.calls.filter((c) => c.role === 'analyzer')
+    const organizerCall = fake.calls.filter((c) => c.role === 'organizer')[0]
+    assert.equal(analyzerCalls[19].meta.batchIndex, 1)
+    assert.equal(analyzerCalls[20].meta.batchIndex, 2)
+    assert.equal(organizerCall.meta.batchIndex, 2)
+    assert.match(organizerCall.meta.taskMessage, /本轮共 2\/2 批/)
+    assert.match(organizerCall.meta.taskMessage, /analyzer 成功 21 份/)
     assert.equal(out.indexEntries, 21)
     assert.equal(out.failures.length, 0)
   } finally {
@@ -343,7 +366,7 @@ test('预算闸中途挡下：已跑完的批成功，剩余批未运行且保�
     assert.equal(out.organizerDone, true)
     assert.equal(fake.calls.filter((c) => c.role === 'analyzer').length, 20)
     assert.equal(fake.calls.filter((c) => c.role === 'organizer').length, 1)
-    assert.equal(fake.calls.at(-1).role, 'organizer')
+    assert.equal(fake.calls.filter((c) => c.role === 'organizer').length, 1)
     const state = readState(t.memoriaDir).state
     assert.equal(state.sessions.s21, undefined)
     assert.equal(state.sessions.s01.status, 'organized')
@@ -429,5 +452,31 @@ test('MEMORY.md 到线同轮瘦身：整理员当场压回上限内再写新线�
     assert.match(readFileSync(out.reportFile, 'utf8'), /整理前 199 行/)
   } finally {
     t.cleanup()
+  }
+})
+
+test('lead 规划失败或工作流不合法：不运行 analyzer/organizer，写失败报告，会话保持待整理', async () => {
+  for (const leadMode of ['fail', 'badjson', 'incomplete']) {
+    const t = makeMemoria()
+    try {
+      seedSessions(t.memoriaDir, makeRecords(2))
+      const fake = makeFakeRoles(t.memoriaDir, { leadMode })
+      const out = await runDreaming({
+        memoriaDir: t.memoriaDir, coreDir, trigger: 'manual', host: 'dsh',
+        systemConfig: { nightly_time: '03:00', budget_cap_cny: 40, dreaming_host: 'dsh' },
+        hostConfig: { models: MODELS }, now: new Date(2026, 11, 30, 14, 0, 0), hostOps: fake.hostOps,
+      })
+      assert.equal(out.result, '失败', leadMode)
+      assert.match(out.error, /lead/)
+      assert.equal(out.organizerDone, false)
+      assert.deepEqual(fake.calls.map((c) => c.role), ['lead'], `${leadMode} 不应运行 analyzer/organizer`)
+      const state = readState(t.memoriaDir).state
+      assert.equal(state.sessions.s01, undefined)
+      assert.equal(state.sessions.s02, undefined)
+      assert.match(readFileSync(out.reportFile, 'utf8'), /lead/)
+      assert.match(readFileSync(out.reportFile, 'utf8'), /结果：失败/)
+    } finally {
+      t.cleanup()
+    }
   }
 })

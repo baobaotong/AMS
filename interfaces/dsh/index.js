@@ -290,7 +290,7 @@ export function apply(ctx) {
     log: logWarn,
   })
   const usageTracker = createUsageTracker()
-  const rolePrompts = createRolePromptRegistry({ denyTools: core.SHELL_CODE_TOOL_DENY })
+  const rolePrompts = createRolePromptRegistry({ denyTools: core.SHELL_CODE_TOOL_DENY, leadDenyTools: core.LEAD_DENY_TOOLS })
   const knowledgeRoles = new Map()
 
   // 权限守门：write/edit/apply_patch 按角色纯策略拒绝；受限角色禁 shell/代码工具（DSH 专有 API 只在本适配器层）。

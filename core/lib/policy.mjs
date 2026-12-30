@@ -10,6 +10,7 @@ import { isAbsolute, relative, resolve } from 'node:path'
 
 export const POLICY_ROLES = [
   'session',
+  'dreaming-lead',
   'dreaming-analyzer',
   'dreaming-organizer',
   'knowledge-extractor',
@@ -27,6 +28,8 @@ export function isValidLibraryName(library) {
 
 // 与 DSH tools.restrict 口径一致：受限角色（Dreaming / 知识 wiki 角色）禁用 shell 与代码执行类工具。
 export const SHELL_CODE_TOOL_DENY = ['pwsh', 'bash', 'shell', 'run_code', 'cua_run_code', 'execute_command', 'terminal', 'node_python']
+// lead 是模型子代理，但原设计要求它不读会话记录、不改记忆：连文件读写/搜索工具也不给它。
+export const LEAD_DENY_TOOLS = [...SHELL_CODE_TOOL_DENY, 'read', 'grep', 'glob', 'write', 'edit', 'apply_patch']
 
 function inside(root, target) {
   const rel = relative(root, target)
@@ -57,6 +60,8 @@ export function createWritePolicy({ memoriaDir, role = 'session', library = null
 
   if (role === 'session') {
     addDir('Memory notes')
+  } else if (role === 'dreaming-lead') {
+    // lead 不写任何文件（工作流由平台执行）
   } else if (role === 'dreaming-analyzer') {
     addDir('Memory notes')
     addDir('Memory wiki')

@@ -1,10 +1,11 @@
 // DSH 适配器：AMS 设置页的读写逻辑（共享系统配置唯一写入窗口 + 宿主配置）。
 // 每次读取都现读磁盘，不留旧缓存。
-// 口径（主人 2026-12-30）：不主动配置模型、不在界面显示模型项；设置接口也不暴露/改写 models，
-// 宿主配置文件里手写的 models 原样保留、仍由 Dreaming 引擎读取。
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+
+const ROLES = ['analyzer', 'organizer']
+const ROLE_LABEL = { analyzer: '分析员', organizer: '整理员' }
 
 export function readSettingsSnapshot({ core, amsDir, hostConfigFile, memoriaDir, home = homedir() }) {
   const sys = core.loadSystemConfig(amsDir)
@@ -14,6 +15,14 @@ export function readSettingsSnapshot({ core, amsDir, hostConfigFile, memoriaDir,
     hostConfig = core.loadHostConfig(hostConfigFile, home)
   } catch (error) {
     hostError = error?.message ?? String(error)
+  }
+  const models = hostConfig?.models ?? {}
+  const routes = {}
+  for (const role of ROLES) {
+    const spec = models[role]
+    routes[role] = spec && typeof spec.provider === 'string' && typeof spec.model === 'string' && spec.provider && spec.model
+      ? `${spec.provider}/${spec.model}`
+      : ''
   }
   let latestReport = null
   try {
@@ -38,6 +47,9 @@ export function readSettingsSnapshot({ core, amsDir, hostConfigFile, memoriaDir,
     host: {
       memoria_path: hostConfig?.memoria_path ?? core.defaultMemoriaPath(home),
       labels: hostConfig?.labels ?? { ...core.DEFAULT_HOST_CONFIG.labels },
+      analyzerRoute: routes.analyzer,
+      organizerRoute: routes.organizer,
+      models,
       file: hostConfigFile,
       exists: existsSync(hostConfigFile),
       error: hostError,
@@ -63,12 +75,28 @@ export function validateHostInput(core, body, currentRaw, home = homedir()) {
   const memoria_path = core.expandPath(memoriaRaw, home)
   if (!memoria_path) return { ok: false, error: '记忆目录 memoria_path 不合法' }
   const base = currentRaw && typeof currentRaw === 'object' && !Array.isArray(currentRaw) ? structuredClone(currentRaw) : {}
+  const models = base.models && typeof base.models === 'object' && !Array.isArray(base.models) ? base.models : {}
+  for (const role of ROLES) {
+    const route = String(body?.[`${role}Route`] ?? '').trim()
+    if (!route) {
+      delete models[role]
+      continue
+    }
+    const slash = route.indexOf('/')
+    if (slash <= 0 || slash === route.length - 1) {
+      return { ok: false, error: `${ROLE_LABEL[role]}模型格式应是 provider/model（例如 deepseek-account/deepseek-flash）；留空表示继承主理会话当前模型` }
+    }
+    const provider = route.slice(0, slash).trim()
+    const model = route.slice(slash + 1).trim()
+    if (!provider || !model) return { ok: false, error: `${ROLE_LABEL[role]}模型的 provider 和 model 都不能为空` }
+    models[role] = { ...(models[role] && typeof models[role] === 'object' ? models[role] : {}), provider, model }
+  }
   const labels = base.labels && typeof base.labels === 'object' && !Array.isArray(base.labels) ? base.labels : {}
   for (const key of ['user', 'assistant']) {
     const value = String(body?.labels?.[key] ?? '').trim()
     if (value) labels[key] = value
   }
-  return { ok: true, value: { ...base, memoria_path, labels } }
+  return { ok: true, value: { ...base, memoria_path, models, labels } }
 }
 
 export function saveSharedConfig({ core, amsDir, body }) {

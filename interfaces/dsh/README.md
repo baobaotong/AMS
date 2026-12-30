@@ -21,7 +21,7 @@
    ```
 
    - `memoria_path`：记忆实例目录；省略时默认 `%USERPROFILE%\.agents\memoria`；支持 `~` 与 `%USERPROFILE%` 展开。
-   - `models`：Dreaming 各角色用哪个模型，键为 `analyzer`、`organizer`（`lead` 为确定性编排，不用模型）。每项形如：
+   - `models`：Dreaming 各角色用哪个模型，键为 `analyzer`、`organizer`、`lead`（lead 是模型子代理，见 `core/prompts/lead.md`）；留空＝继承主会话当前模型（默认）。每项形如：
 
      ```json
      {
@@ -50,9 +50,9 @@
 
 ## 设置页与配置文件
 
-- 设置页是**共享系统配置的唯一写入窗口**（`%USERPROFILE%\.agents\software\ams\config.json`：`nightly_time`、`budget_cap_cny`、`dreaming_host`），同时管理 DSH 宿主配置里的 `memoria_path` 与 `labels`。每次打开/刷新现读磁盘，不缓存。
-- **设置页不显示、不暴露、不改写模型配置项**（主人 2026-12-30：不主动配置、别显示出来）：`/ams/config` 快照不含 `analyzerRoute`/`organizerRoute`/`models`，`POST /ams/config/host` 忽略旧路由字段并原样保留宿主配置文件里手写的 `models`；引擎仍会在 Dreaming 运行时读取手写的 `models`。模型“智能配置”方案以后另定。
-- 共享配置改动立即生效（定时器/工具每次现读）；手写 `models` 下次 Dreaming 立即生效（界面不显示）；`memoria_path` 与 `labels` 重载插件/重启 DSH 后生效（界面有提示）。
+- 设置页是**共享系统配置的唯一写入窗口**（`%USERPROFILE%\.agents\software\ams\config.json`：`nightly_time`、`budget_cap_cny`、`dreaming_host`），同时管理 DSH 宿主配置（`%USERPROFILE%\.dsh\ams\config.json`：`memoria_path`、`models.analyzer`/`models.organizer` 路由、`labels`）。每次打开/刷新现读磁盘，不缓存。
+- **设置页显示模型配置项**（主人 2026-12-30 澄清：设置页显示、默认主会话、智能配置以后再说）：`/ams/config` 返回 `analyzerRoute`/`organizerRoute`/`models`；`POST /ams/config/host` 校验 `provider/model` 或留空（留空＝继承主理会话当前模型＝默认），保留未知字段与已有 `pricing`。
+- 共享配置改动立即生效（定时器/工具每次现读）；`models` 下次 Dreaming 立即生效；`memoria_path` 与 `labels` 重载插件/重启 DSH 后生效（界面有提示）。
 - 设置页接口（同源、需 `x-ams: 1` 请求头）：`GET /ams/config`、`POST /ams/config/shared`、`POST /ams/config/host`；由 Host 插件在 `webServer` 上注册；没有 `webServer` 的 headless 组合里插件其余功能照常。
 
 ## 开发与测试
@@ -84,7 +84,7 @@
 - **子代理必须挂在真实在线会话下**：DSH 0.4.0-rc.2 拒绝把 `ctx.agents.create()` 的临时 Agent 当作子代理父级（`agent has no active runtime owner`）。手动 Dreaming 用发起它的会话作锚点；每晚优先挑一个空闲主会话、其次任一在线主会话；都没有时临时创建根 Agent（不标 `origin:'subagent'`）作锚点，用完释放并清理空原文。仍失败则在报告与日志里大声报（不会静默）；下一晚正常触发时会把欠着的会话补上。子代理被要求只返回最终回答、不给上级发消息；万一模型仍发了消息，它只会落到锚点会话，不影响结果汇总。
 - **权限守门**：适配器用 `ctx.tools.guard` 拦 `write`/`edit`/`apply_patch`，按核心纯策略拒绝普通会话写 `Memory notes/` 之外的位置；Dreaming 与知识 wiki 建库角色按角色策略放行，并用 `ctx.tools.restrict` 禁用 shell/代码工具。普通主会话的 shell 工具不在本守门范围内（靠宿主沙箱/规则）。
 - **每晚定时依赖 DSH 进程在 `nightly_time` 后 10 分钟窗口内运行**；窗口外不补跑（设计如此：不做开机/唤醒补跑；下一晚正常整理会把欠着的会话自然纳入）。Web/Desktop 组合里插件常驻；若只用 CLI 跑完即退，自动整理不会触发。
-- **设置页只管理常用项，不显示模型配置**：角色 `provider`/`model`、单价 `pricing`、`reasoning_effort`、`max_tokens` 等仍可手写宿主配置文件，设置页不显示也不改写它们（保存时原样保留）。`memoria_path` 与 `labels` 改动需重载插件/重启 DSH。
+- **设置页只管理常用项**：角色 `provider`/`model` 可在界面填写（留空继承主会话当前模型），角色单价 `pricing`、`reasoning_effort`、`max_tokens` 等高级字段直接改宿主配置文件（设置页会保留它们）。`memoria_path` 与 `labels` 改动需重载插件/重启 DSH。
 - **知识 wiki 建库角色专用写入工具 `ams_write`**（`lib/guard.mjs`）：普通会话与 Dreaming 角色不使用；建库角色调用内置 `write`/`edit`/`apply_patch` 会被 `tools.guard` 拒绝并提示改用 `ams_write`。`ams_write({path, content})` 校验角色与路径后原子写＋立即读回校验，最多 3 轮，失败如实返回。
 - **多宿主**：第一期只有 DSH 接口；`dreaming_host` 非 `dsh` 时本插件不触发定时、手动工具会提示去主理宿主。不设跨宿主锁或共享已整理账本（设计如此）。
 - **知识 wiki**：核心备好建库指南 `core/prompts/knowledge-wiki.md`、确定性状态机 `core/lib/knowledge-build.mjs`（CLI `knowledge-start/batch/step/finalize/status`）、确定性 Python 检查正本 `core/bin/wiki_checks.py`（Node `sweep-stubs`/`lint-wiki` 为薄包装）；建库由搭档按指南在对话里组织子代理完成（先当面请用户拍板 `schema.md` 与库名），各角色任务提示词要带 `AMS角色：<角色>；知识库：<库名>` 机械标记，不是一键按钮，也没有自动触发。

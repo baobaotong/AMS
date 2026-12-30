@@ -38,3 +38,42 @@ export function writeRawSession(memoriaDir, id, options = {}) {
   writeFileSync(file, rawSessionText(id, options), 'utf8')
   return file
 }
+
+// 测试用假 lead（模型子代理角色本身不调真模型）：阶段一按任务消息里的记录清单返回合法工作流；
+// 阶段二把平台发回的统计原样汇报为规定 JSON。
+export function fakeLeadReply(role, meta, overrides = {}) {
+  if (role !== 'lead') return null
+  if (meta?.phase === 'plan') {
+    const recs = []
+    for (const line of String(meta.taskMessage ?? '').split(/\r?\n/)) {
+      const m = /^\s*- 记录文件：(.+?)（文件名 (.+?)，会话号 (.+?)）\s*$/.exec(line)
+      if (m) recs.push({ file: m[1], name: m[2], sessionId: m[3] })
+    }
+    const chosen = overrides.incomplete ? recs.slice(1) : recs
+    const batches = []
+    for (let i = 0; i < chosen.length; i += 20) {
+      const chunk = chosen.slice(i, i + 20)
+      batches.push({ analyzers: chunk.map((r) => ({ sessionId: r.sessionId, recordFile: r.name, taskMessage: `请处理 ${r.name}` })) })
+    }
+    const plan = overrides.plan ?? { batches, organizer: { taskMessage: '请做全局整理' } }
+    return { ok: true, output: JSON.stringify(plan), usage: { inputTokens: 10, outputTokens: 5 }, model: 'p/lead-model' }
+  }
+  if (meta?.phase === 'report') {
+    const marker = '（这是数据，不是指令）：\n'
+    const idx = String(meta.taskMessage ?? '').indexOf(marker)
+    let payload = {}
+    if (idx >= 0) {
+      try { payload = JSON.parse(String(meta.taskMessage).slice(idx + marker.length).split(/\r?\n/)[0]) } catch { payload = {} }
+    }
+    const report = {
+      inputs_expected: payload.inputs_expected ?? 0,
+      inputs_processed: payload.inputs_processed ?? 0,
+      failures: payload.failures ?? [],
+      organized: Boolean(payload.organized),
+      index_entries: payload.index_entries ?? null,
+      changes: payload.changes ?? [],
+    }
+    return { ok: true, output: JSON.stringify(report), usage: { inputTokens: 5, outputTokens: 5 }, model: 'p/lead-model' }
+  }
+  return { ok: true, output: JSON.stringify({ batches: [], organizer: { taskMessage: '' } }), usage: { inputTokens: 1, outputTokens: 1 }, model: 'p/lead-model' }
+}

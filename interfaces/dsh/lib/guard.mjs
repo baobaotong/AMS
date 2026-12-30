@@ -105,6 +105,9 @@ export function createMemoryGuard({ core, memoriaDir, ctx, rolePrompts, knowledg
     const agent = execution?.agent ?? null
     const identity = detectAgentRole({ agent, ctx, core, rolePrompts, knowledgeRoles })
     const denyTools = core.SHELL_CODE_TOOL_DENY ?? []
+    if (identity.role === 'dreaming-lead' && (core.LEAD_DENY_TOOLS ?? []).includes(name)) {
+      return `AMS 权限：受限角色 dreaming-lead 禁止使用工具 ${name}（lead 只编排，不读记录、不改记忆）。`
+    }
     if (identity.role !== 'session' && denyTools.includes(name)) {
       return `AMS 权限：受限角色 ${identity.role} 禁止使用 shell/代码工具 ${name}。`
     }

@@ -48,17 +48,30 @@ export function estimateOrganizer(batchBytes, spec) {
   }, price)
 }
 
+// lead 是模型子代理（阶段一规划工作流 + 阶段二汇报结果两次调用）；按记录数估一个保守固定开销。
+export function estimateLead(recordCount, spec) {
+  const price = normalizePrice(spec)
+  const n = Math.max(0, Number(recordCount) || 0)
+  return tokensToCost({ inputTokens: 4000 + n * 120, outputTokens: 1600 }, price)
+}
+
 export function estimateRun({ records, models = {}, batchSize = 20 }) {
-  let total = 0
+  let analyzerTotal = 0
   const batches = []
   for (let i = 0; i < records.length; i += batchSize) {
     const chunk = records.slice(i, i + batchSize)
     const analyzer = chunk.reduce((sum, record) => sum + estimateAnalyzerRecord(record.bytes, models?.analyzer), 0)
-    const organizer = estimateOrganizer(chunk.reduce((sum, record) => sum + (Number(record.bytes) || 0), 0), models?.organizer)
-    batches.push({ analyzer, organizer, total: analyzer + organizer })
-    total += analyzer + organizer
+    analyzerTotal += analyzer
+    batches.push({ analyzer, organizer: 0, total: analyzer })
   }
-  return { total, batches }
+  const allBytes = records.reduce((sum, record) => sum + (Number(record.bytes) || 0), 0)
+  const organizer = estimateOrganizer(allBytes, models?.organizer)
+  const lead = estimateLead(records.length, models?.lead)
+  if (batches.length > 0) {
+    batches[0].organizer = organizer
+    batches[0].total += organizer
+  }
+  return { total: analyzerTotal + organizer + lead, batches, organizer, lead }
 }
 
 export function sumUsage(list) {

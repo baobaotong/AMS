@@ -399,6 +399,7 @@ export async function runDreaming(options) {
   }
 
   const usageByModel = {}
+  const roleModelLabels = {}
   let success = 0
   const failures = []
   let organizerDone = false
@@ -419,6 +420,7 @@ export async function runDreaming(options) {
     }
     if (!result || typeof result !== 'object') result = { ok: false, error: '子代理返回为空', output: '', usage: null }
     addUsage(usageByModel, result, role, models)
+    if (result?.model && String(result.model).trim()) roleModelLabels[role] = String(result.model).trim()
     log(`[AMS] ${role} #${meta?.index ?? meta?.batchIndex ?? ''} ${result.ok ? '完成' : `失败：${cleanError(result.error)}`}`)
     return result
   }
@@ -447,7 +449,7 @@ export async function runDreaming(options) {
       trigger, host, result: '失败', total: records.length, success: 0, failed: records.length,
       failures: planFailures, organizerDone: false, indexEntries: lintBefore.entries ?? 0,
       memoryBefore, memoryAfter: memorySummary(memoriaDir), slimmed: false, changes: [],
-      estimatedCost: estimate.total, actualCost: spentPlan, usageByModel, models: modelLabels(models),
+      estimatedCost: estimate.total, actualCost: spentPlan, usageByModel, models: modelLabels(models, roleModelLabels),
       notes: `${leadPlanError}；本轮未运行任何 analyzer/organizer，${records.length} 份会话保持待整理。`,
     }, now)
     return { result: '失败', error: leadPlanError, reportFile: planReport.file, total: records.length, success: 0, failed: records.length, failures: planFailures, organizerDone: false }
@@ -660,7 +662,7 @@ export async function runDreaming(options) {
     estimatedCost: estimate.total,
     actualCost: actual,
     usageByModel,
-    models: modelLabels(models),
+    models: modelLabels(models, roleModelLabels),
     notes: noteParts.join(' '),
   }, now)
 

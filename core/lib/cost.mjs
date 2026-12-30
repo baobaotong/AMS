@@ -29,13 +29,15 @@ export function tokensToCost(usage, price) {
   return (input * price.input + output * price.output + cacheRead * price.cache_read) / 1_000_000
 }
 
-// 保守预估：analyzer 每份记录读一遍 + 探查旧记忆的固定开销 + 输出若干；organizer 每批一次。
+// 保守预估：除记录字节本身，还要覆盖真实子代理的系统提示词/角色规则/工具定义、工具调用多轮往返与探查旧记忆的开销。
+// 2026-12-30 R-2 真实小样本（2 份约 1KB 虚构会话、5 次子代理）实测：输入 125131 + 缓存读 1096832、输出 21207 tokens，
+// 默认估算价约 0.84 元；旧公式只估 0.22 元（约 1/4）。以下固定开销按实测上调，留约 10%+ 余量，避免预算闸系统性低估。
 export function estimateAnalyzerRecord(bytes, spec) {
   const price = normalizePrice(spec)
   const safeBytes = Math.max(0, Number(bytes) || 0)
   return tokensToCost({
-    inputTokens: Math.ceil(safeBytes / 4) + 6000,
-    outputTokens: Math.max(1500, Math.ceil(safeBytes / 16)),
+    inputTokens: Math.ceil(safeBytes / 4) + 40000,
+    outputTokens: Math.max(6000, Math.ceil(safeBytes / 16)),
   }, price)
 }
 
@@ -43,8 +45,8 @@ export function estimateOrganizer(batchBytes, spec) {
   const price = normalizePrice(spec)
   const safeBytes = Math.max(0, Number(batchBytes) || 0)
   return tokensToCost({
-    inputTokens: 8000 + Math.ceil(safeBytes / 32),
-    outputTokens: 3000,
+    inputTokens: 40000 + Math.ceil(safeBytes / 32),
+    outputTokens: 9000,
   }, price)
 }
 
@@ -52,7 +54,7 @@ export function estimateOrganizer(batchBytes, spec) {
 export function estimateLead(recordCount, spec) {
   const price = normalizePrice(spec)
   const n = Math.max(0, Number(recordCount) || 0)
-  return tokensToCost({ inputTokens: 4000 + n * 120, outputTokens: 1600 }, price)
+  return tokensToCost({ inputTokens: 16000 + n * 200, outputTokens: 4000 }, price)
 }
 
 export function estimateRun({ records, models = {}, batchSize = 20 }) {

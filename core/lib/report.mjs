@@ -93,10 +93,16 @@ export function writeReport(memoriaDir, data, now = new Date()) {
   return { file, text }
 }
 
-export function modelLabels(models = {}) {
+// 报告里的「本轮所用模型」：优先用真实运行观测到的模型（result.model / 用量标签），
+// 没观测到才退回配置标签/「继承主理会话当前模型」。配置留空时不再把观测到的真实模型盖成占位文字。
+export function modelLabels(models = {}, observed = {}) {
+  const pick = (role) => {
+    const seen = typeof observed?.[role] === 'string' ? observed[role].trim() : ''
+    return seen || modelLabel(models?.[role], role)
+  }
   return {
-    analyzer: modelLabel(models?.analyzer, 'analyzer'),
-    organizer: modelLabel(models?.organizer, 'organizer'),
-    lead: modelLabel(models?.lead, 'lead'),
+    analyzer: pick('analyzer'),
+    organizer: pick('organizer'),
+    lead: pick('lead'),
   }
 }

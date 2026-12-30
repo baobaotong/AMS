@@ -151,7 +151,7 @@ export function sweepStubs(memoriaDir, { scope = '' } = {}) {
 }
 
 // Memory notes 的确定性结构检查（Python 正本）：NOTES.md 存在且非空、禁止子索引、退役存根格式与目标合法；
-// 并返回每篇笔记的来源会话标注（供 Dreaming 子会话选材）。
+// 并返回每篇笔记的来源会话标注（供 Dreaming 自动选材：主会话与子会话同规则，只收被笔记标注的会话）。
 export function lintNotes(memoriaDir) {
   return runPythonChecks('lint_notes', memoriaDir)
 }

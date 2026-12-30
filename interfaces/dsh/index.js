@@ -176,7 +176,7 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
   const tool = {
     name: 'dreaming',
     host: 'independent',
-    description: '发起 AMS 记忆整理（Dreaming）。用户说「整理一下记忆」时调用。默认不传参数：处理截至此刻已结束且尚未被 Dreaming 整理过的所有会话（约 20 份一批，每份一个 analyzer，全部完成后 organizer 整理一次）；没有就返回没有待整理的新会话，不做全库体检。只有用户在本次明确点名了会话号或原文文件名时才传 sessions。每晚自动整理由插件自己安排，不要用 schedule 工具另建。',
+    description: '发起 AMS 记忆整理（Dreaming）。用户说「整理一下记忆」时调用。默认不传参数：只处理被普通笔记 `来源会话：` 标注、截至此刻已结束且尚未被 Dreaming 整理过的会话（主会话与子会话同规则；约 20 份一批，每份一个 analyzer，全部完成后 organizer 整理一次）；没有笔记的会话不进自动整理；没有就返回没有待整理的新会话，不做全库体检。只有用户在本次明确点名了会话号或原文文件名时才传 sessions（手动点名不受笔记来源限制）。每晚自动整理由插件自己安排，不要用 schedule 工具另建。',
     parameters: {
       type: 'object',
       properties: {

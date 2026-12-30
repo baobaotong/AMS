@@ -55,7 +55,7 @@ export function scanRawSessions(memoriaDir) {
   return out
 }
 
-// 笔记来源：每篇笔记用一行 `来源会话：<会话号>`（可多个用顿号/逗号分隔）标注来源；据此判断哪些子会话写过笔记。
+// 笔记来源：每篇笔记用一行 `来源会话：<会话号>`（可多个用顿号/逗号分隔）标注来源；据此判断哪些会话写过笔记（自动选材的唯一来源依据）。
 export function noteSourceSessions(memoriaDir) {
   const set = new Set()
   try {
@@ -64,15 +64,15 @@ export function noteSourceSessions(memoriaDir) {
       for (const id of ids) set.add(String(id))
     }
   } catch {
-    // 确定性检查缺 Python 等情况不应让选材崩掉；没有可辨认来源就按没有笔记的子会话处理
+    // 确定性检查缺 Python 等情况不应让选材崩掉；没有可辨认来源就按没有笔记标注的会话处理（不进自动选材）
   }
   return set
 }
 
-// 默认选材：主会话（父会话号为空）且有记录；子会话只选「写过笔记的子会话」（有笔记的来源会话标了它），
-// 不直接整理没有笔记的子会话；Dreaming 自己的角色子代理会话永远跳过（防自循环）；
+// 默认选材：只选「被普通笔记 来源会话： 标注的会话」（主会话与子会话同规则）且有记录；
+// 没有笔记标注的会话只留原文备查，不进自动整理；Dreaming 自己的角色子代理会话永远跳过（防自循环）；
 // 已整理过且原文没变的跳过，仍在跑的跳过。失败的排在新会话前面（次夜同批重试）。
-// onlySessions 为用户点名：按会话号或文件名匹配，不受状态/父子关系限制。
+// onlySessions 为用户点名：按会话号或文件名匹配，不受状态/父子关系/笔记来源限制（手动点名可点任意会话）。
 export function selectPending({ memoriaDir, state, liveRunningIds = new Set(), onlySessions = null }) {
   const raws = scanRawSessions(memoriaDir)
   if (Array.isArray(onlySessions) && onlySessions.length > 0) {
@@ -108,7 +108,7 @@ export function selectPending({ memoriaDir, state, liveRunningIds = new Set(), o
   for (const rec of raws) {
     if (!rec.hasRecords) continue
     if (roleSessions.has(rec.sessionId)) continue // Dreaming 自己的角色子代理会话不进选材
-    if (rec.parentId && !noteSessions.has(rec.sessionId)) continue // 子会话只有在它写过笔记时才选；其他子会话原文仍保留用于追溯调用树
+    if (!noteSessions.has(rec.sessionId)) continue // 自动选材只收被普通笔记 来源会话： 标注的会话（主会话与子会话同规则）；没有笔记的会话不进自动整理
     const entry = state.sessions[rec.sessionId]
     // 已整理过且原文没再变长 → 跳过；同一会话后来续写了新内容（字节数变了）→ 当新会话重新纳入。
     if (entry?.status === 'organized' && entry.organized_bytes === rec.bytes) continue

@@ -208,7 +208,7 @@ test('状态小账：缺失给空状态；遗留 running 归一为 failed 待重
   }
 })
 
-test('选材：只选主会话且有记录；已整理跳过；续写变长重新纳入；失败排前；运行中跳过；点名按点名', () => {
+test('选材：只选被笔记来源标注的会话（主会话与子会话同规则）；已整理跳过；续写变长重新纳入；失败排前；运行中跳过；点名按点名', () => {
   const t = makeMemoria()
   try {
     writeRawSession(t.memoriaDir, 's-new', { start: '2026-12-02 10:00' })
@@ -224,6 +224,12 @@ test('选材：只选主会话且有记录；已整理跳过；续写变长重�
     const oldBytes = raws.find((r) => r.sessionId === 's-old').bytes
     state.sessions['s-old'] = { status: 'organized', organized_bytes: oldBytes, attempts: 1 }
     state.sessions['s-failed'] = { status: 'failed', attempts: 2 }
+    // 没有任何普通笔记标注来源会话 → 自动选材一场都不选（主会话同规则）
+    const none = selectPending({ memoriaDir: t.memoriaDir, state, liveRunningIds: new Set(['s-new']) })
+    assert.deepEqual(none.selected, [])
+    // 普通笔记用 来源会话 标注三场主会话后，才进入自动选材
+    mkdirSync(join(t.memoriaDir, 'Memory notes', '主题'), { recursive: true })
+    writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', '选材测试.md'), '# 选材测试\n\n来源会话：s-new、s-old、s-failed\n\n正文\n', 'utf8')
     const sel = selectPending({ memoriaDir: t.memoriaDir, state, liveRunningIds: new Set(['s-new']) })
     assert.deepEqual(sel.selected.map((r) => r.sessionId), ['s-failed'])
     assert.deepEqual(sel.skippedRunning, ['s-new.md'])
@@ -231,7 +237,7 @@ test('选材：只选主会话且有记录；已整理跳过；续写变长重�
     writeRawSession(t.memoriaDir, 's-old', { start: '2026-12-01 10:00', body: 'hello 后来续写的新内容' })
     const sel2 = selectPending({ memoriaDir: t.memoriaDir, state })
     assert.deepEqual(sel2.selected.map((r) => r.sessionId), ['s-failed', 's-old', 's-new'])
-    // 点名：可以点到子会话或已整理未变的会话
+    // 点名：可以点到没有笔记的子会话，也可以点已整理未变的会话（手动点名不受笔记来源限制）
     const sel3 = selectPending({ memoriaDir: t.memoriaDir, state, onlySessions: ['s-child', 's-old.md'] })
     assert.deepEqual(sel3.selected.map((r) => r.sessionId), ['s-child', 's-old'])
     const sel4 = selectPending({ memoriaDir: t.memoriaDir, state, onlySessions: ['no-such'] })
@@ -241,19 +247,19 @@ test('选材：只选主会话且有记录；已整理跳过；续写变长重�
   }
 })
 
-test('子会话选材：只选写过笔记的子会话（按笔记来源会话标注判断）；Dreaming 角色会话永远跳过', () => {
+test('有笔记来源的选材：主会话没有笔记不选、有笔记才选；子会话同规则；NOTES.md 不算；Dreaming 角色会话永远跳过', () => {
   const t = makeMemoria()
   try {
     writeRawSession(t.memoriaDir, 's-main', { start: '2026-12-01 10:00' })
     writeRawSession(t.memoriaDir, 's-child', { parent: 's-main', start: '2026-12-01 10:05' })
     writeRawSession(t.memoriaDir, 's-child2', { parent: 's-main', start: '2026-12-01 10:06' })
-    // NOTES.md 不算普通笔记：即使写了来源会话也不让子会话进入选材
-    writeFileSync(join(t.memoriaDir, 'Memory notes', 'NOTES.md'), '# 总文件\n\n来源会话：s-child2\n\n当前目标：测试\n', 'utf8')
+    // NOTES.md 不算普通笔记：即使写了来源会话也不让任何会话进入选材
+    writeFileSync(join(t.memoriaDir, 'Memory notes', 'NOTES.md'), '# 总文件\n\n来源会话：s-main、s-child2\n\n当前目标：测试\n', 'utf8')
     const before = selectPending({ memoriaDir: t.memoriaDir, state: emptyState() })
-    assert.deepEqual(before.selected.map((r) => r.sessionId), ['s-main'])
-    // 普通笔记标注来源会话：s-child 写过笔记 → 被纳入；多场会话号可顿号/逗号分隔
+    assert.deepEqual(before.selected.map((r) => r.sessionId), [])
+    // 普通笔记标注来源会话：主会话 s-main 与子会话 s-child 都被纳入（同规则）；没被标注的 s-child2 不选；多场会话号可顿号/逗号分隔
     mkdirSync(join(t.memoriaDir, 'Memory notes', '主题'), { recursive: true })
-    writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', 'child-rule.md'), '# 子会话规则\n\n来源会话：s-child，s-extra\n\n正文\n', 'utf8')
+    writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', 'child-rule.md'), '# 选材规则\n\n来源会话：s-main，s-child，s-extra\n\n正文\n', 'utf8')
     const withNote = selectPending({ memoriaDir: t.memoriaDir, state: emptyState() })
     assert.deepEqual(withNote.selected.map((r) => r.sessionId), ['s-main', 's-child'])
     // Dreaming 自己的角色子代理会话登记后，即使有笔记也永远跳过（防自循环）

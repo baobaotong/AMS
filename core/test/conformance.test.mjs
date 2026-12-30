@@ -210,8 +210,8 @@ test('Dreaming 可更新与合并 Memory notes，原文逐字节保留', async (
     const oldRule = join(noteDir, 'old-rule.md')
     const newRule = join(noteDir, 'new-rule.md')
     writeFileSync(notesFile, '# 总文件\n\n当前目标：测试 notes 可更新\n', 'utf8')
-    writeFileSync(oldRule, '# 规则\n\n集成测试需要 OLD=0。\n', 'utf8')
-    writeFileSync(newRule, '# 规则\n\n集成测试需要 NEW=1。\n\n依据：2026-12-30 会话。\n', 'utf8')
+    writeFileSync(oldRule, '# 规则\n\n来源会话：s-note\n\n集成测试需要 OLD=0。\n', 'utf8')
+    writeFileSync(newRule, '# 规则\n\n来源会话：s-note\n\n集成测试需要 NEW=1。\n\n依据：2026-12-30 会话。\n', 'utf8')
     const rawFile = join(t.memoriaDir, 'Raw materials', '会话原文', 's-note.md')
     const rawBefore = readFileSync(rawFile)
     let analyzerSawNotes = false
@@ -222,7 +222,7 @@ test('Dreaming 可更新与合并 Memory notes，原文逐字节保留', async (
         if (role === 'analyzer') {
           analyzerSawNotes = meta.taskMessage.includes('Memory notes/规则/old-rule.md') && meta.taskMessage.includes('当前目标：测试 notes 可更新')
           // analyzer 校验并更新过时笔记：旧结论保留为已取代；NOTES.md 也可更新
-          writeFileSync(oldRule, '# 规则\n\n集成测试需要 NEW=1（2026-12-30 会话核实）。\n\n已取代：OLD=0（2026-12-30 依据原文更新）。\n', 'utf8')
+          writeFileSync(oldRule, '# 规则\n\n来源会话：s-note\n\n集成测试需要 NEW=1（2026-12-30 会话核实）。\n\n已取代：OLD=0（2026-12-30 依据原文更新）。\n', 'utf8')
           writeFileSync(notesFile, '# 总文件\n\n当前目标：测试 notes 可更新（已由 analyzer 更新）\n', 'utf8')
           writeFileSync(join(t.memoriaDir, 'Memory wiki', 's-note.md'), '---\nname: s-note\ndescription: 来自原文与笔记的结论\n---\n\n只从原文和笔记整理 wiki。\n', 'utf8')
           const idxFile = join(t.memoriaDir, 'Memory wiki', '_index.md')
@@ -261,7 +261,7 @@ test('Dreaming 机械拒绝非法退役笔记存根：organizer 失败并恢复 
     writeRawSession(t.memoriaDir, 's-badnote', { body: '原文' })
     const notesDir = join(t.memoriaDir, 'Memory notes', '主题')
     mkdirSync(notesDir, { recursive: true })
-    writeFileSync(join(notesDir, 'bad.md'), '# 笔记\n', 'utf8')
+    writeFileSync(join(notesDir, 'bad.md'), '# 笔记\n\n来源会话：s-badnote\n', 'utf8')
     const memBefore = readFileSync(join(t.memoriaDir, 'MEMORY.md'), 'utf8')
     const hostOps = {
       async runRole(role, prompt, meta) {
@@ -301,7 +301,7 @@ test('Dreaming 任务消息机械附带 NOTES.md 内容与主题笔记清单（�
     writeRawSession(t.memoriaDir, 's-notes', { body: '原文内容' })
     writeFileSync(join(t.memoriaDir, 'Memory notes', 'NOTES.md'), '# 总文件\n\nOUTER-NOTE-MARK-999\n', 'utf8')
     mkdirSync(join(t.memoriaDir, 'Memory notes', '主题'), { recursive: true })
-    writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', 'rule.md'), '# 规则\n', 'utf8')
+    writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', 'rule.md'), '# 规则\n\n来源会话：s-notes\n', 'utf8')
     const seen = []
     const hostOps = {
       async runRole(role, prompt, meta) {
@@ -342,6 +342,8 @@ test('Dreaming 受保护层兜底：越权改写原文或 MEMORY.md 会被恢复
     const t = makeMemoria()
     try {
       const rawFile = writeRawSession(t.memoriaDir, 's-protect', { body: '原文原样' })
+      mkdirSync(join(t.memoriaDir, 'Memory notes', '主题'), { recursive: true })
+      writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', 's-protect.md'), '# 保护夹具\n\n来源会话：s-protect\n\n正文\n', 'utf8')
       const memFile = join(t.memoriaDir, 'MEMORY.md')
       const before = { raw: readFileSync(rawFile, 'utf8'), mem: readFileSync(memFile, 'utf8') }
       const hostOps = {

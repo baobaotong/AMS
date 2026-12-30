@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runDreaming, BATCH_SIZE } from '../lib/dreaming.mjs'
 import { readState } from '../lib/state.mjs'
@@ -88,6 +88,10 @@ function seedSessions(memoriaDir, records) {
     const start = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
     writeRawSession(memoriaDir, rec.id, { body: rec.body, start })
   })
+  // 自动选材只收被普通笔记 来源会话： 标注的会话：夹具写一篇普通笔记标注这些会话（多场用顿号分隔）
+  const noteDir = join(memoriaDir, 'Memory notes', '主题')
+  mkdirSync(noteDir, { recursive: true })
+  writeFileSync(join(noteDir, '夹具记录来源.md'), `# 夹具记录来源\n\n来源会话：${records.map((r) => r.id).join('、')}\n\n正文\n`, 'utf8')
 }
 
 test('Dreaming 成功一轮：并行 analyzer → 全部完成后 organizer → 状态/报告/git 都落地', async () => {

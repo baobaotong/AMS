@@ -105,9 +105,9 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
       }
       hostCfg = core.loadHostConfig(hostConfigFile)
       const agentsSvc = ctx.get?.('agents')
-      // DSH 的子代理必须挂在已有运行时归属的 live Agent 下（ctx.agents.create 的临时 Agent 作父会报
-      // "agent has no active runtime owner"）。手动用发起会话；每晚定时挑一个空闲主会话，没有就挑任一主会话，
-      // 都没有才临时建一个（并容忍失败）。
+      // DSH 的子代理必须挂在有运行时归属的 live Agent 下。手动用发起会话；每晚定时挑一个空闲主会话，
+      // 没有就挑任一主会话，都没有才临时建一个根 Agent（不能标 origin:'subagent'，否则 subagents.rootOf
+      // 会报 "agent has no active runtime owner"）；用完释放并清理空原文。
       let anchor = preferredAgent && agentsSvc?.get?.(preferredAgent.id) ? preferredAgent : null
       const liveAgents = agentsSvc?.list?.() ?? []
       if (!anchor) {
@@ -117,7 +117,7 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
       }
       if (!anchor) {
         if (!agentsSvc || typeof agentsSvc.create !== 'function') throw new Error('DSH agents 服务不可用，无法启动 Dreaming')
-        anchorHandle = await agentsSvc.create({ meta: { cwd: homedir(), origin: 'subagent' } })
+        anchorHandle = await agentsSvc.create({ meta: { cwd: homedir() } })
         anchor = anchorHandle.agent
       }
       const liveRunningIds = new Set((agentsSvc?.list?.() ?? []).filter((a) => a?.status === 'running').map((a) => String(a.id)))

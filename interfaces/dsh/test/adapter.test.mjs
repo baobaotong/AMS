@@ -387,3 +387,35 @@ test('Dreaming 发起：非主理宿主提示去主理处；手动与夜间共�
   assert.match(await first, /没有待整理/)
   assert.equal(one.isBusy(), false)
 })
+
+test('Dreaming 锚点：没有在线会话时创建根 Agent（不标 subagent）并在结束后释放', async () => {
+  const created = []
+  const disposed = []
+  const core = {
+    loadSystemConfig: () => ({ config: { nightly_time: '03:00', budget_cap_cny: 40, dreaming_host: 'dsh' }, warnings: [] }),
+    loadHostConfig: () => ({ models: {}, labels: { user: '用户', assistant: '助手' } }),
+    writeFailureReport: () => ({ file: 'report.md' }),
+    async runDreaming() { return { result: 'no_pending', message: '没有待整理的新会话。' } },
+  }
+  const ctx = {
+    get(service) {
+      if (service === 'agents') return {
+        list: () => [],
+        get: () => undefined,
+        create: async (opts) => {
+          created.push(opts)
+          return { agent: { id: 'temp-anchor' }, dispose: async () => disposed.push('dispose') }
+        },
+      }
+      return undefined
+    },
+  }
+  const tool = createDreamingTool({
+    ctx, core, amsDir: 'ams', hostConfigFile: 'host.json', memoriaDir: 'mem',
+    onAnchorDisposed: (id) => disposed.push(`cleanup:${id}`),
+  })
+  assert.match(await tool.tool.execute({}, { agent: null }), /没有待整理/)
+  assert.equal(created.length, 1)
+  assert.equal(created[0].meta.origin, undefined)
+  assert.deepEqual(disposed, ['dispose', 'cleanup:temp-anchor'])
+})

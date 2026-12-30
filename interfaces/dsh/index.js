@@ -20,7 +20,7 @@ import { buildHostNote, buildMemorySection, SECTION_NAME, SECTION_ORDER } from '
 import { createMirror } from './lib/mirror.mjs'
 import { createRolePromptRegistry, createRoleRunner, createUsageTracker } from './lib/dreaming-host.mjs'
 import { registerAmsRoutes } from './lib/settings.mjs'
-import { createMemoryGuard, createKnowledgeWriteTool, restrictSubagentTools } from './lib/guard.mjs'
+import { createMemoryGuard, createKnowledgeWriteTool, restrictSubagentTools, detectAgentRole } from './lib/guard.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -333,13 +333,24 @@ export function apply(ctx) {
   const restrictions = new Map()
   const attach = (agent) => {
     if (!agent || mounted.has(agent.id)) return
-    const prompt = agent.ctx?.systemPrompt
-    if (!prompt || typeof prompt.section !== 'function') return
-    const dispose = agent.ctx.effect(
-      () => prompt.section({ name: SECTION_NAME, order: SECTION_ORDER, text: () => sectionText(), interpolate: false }),
-      'ams.memory-section()',
-    )
-    mounted.set(agent.id, dispose)
+    // 只有普通会话挂「通用记忆规则＋宿主接口＋MEMORY.md」段。
+    // 角色子代理（Dreaming lead/analyzer/organizer、知识 wiki 建库角色）只应拿到自己的角色系统提示词：
+    // 之前无条件全体挂 ams:memory 导致子代理共用普通会话 usage、lead 还拿到 MEMORY.md，已由 C-02 登记修正。
+    let identity = { role: 'session', library: null, restricted: false }
+    try {
+      identity = detectAgentRole({ agent, ctx, core, rolePrompts, knowledgeRoles })
+    } catch {
+      identity = { role: 'session', library: null, restricted: false }
+    }
+    if (identity.role === 'session') {
+      const prompt = agent.ctx?.systemPrompt
+      if (!prompt || typeof prompt.section !== 'function') return
+      const dispose = agent.ctx.effect(
+        () => prompt.section({ name: SECTION_NAME, order: SECTION_ORDER, text: () => sectionText(), interpolate: false }),
+        'ams.memory-section()',
+      )
+      mounted.set(agent.id, dispose)
+    }
     try {
       const restrictDispose = restrictSubagentTools({ agent, ctx, core, knowledgeRoles })
       if (typeof restrictDispose === 'function') restrictions.set(agent.id, restrictDispose)

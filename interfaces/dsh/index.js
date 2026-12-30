@@ -20,6 +20,7 @@ import { buildHostNote, buildMemorySection, SECTION_NAME, SECTION_ORDER } from '
 import { createMirror } from './lib/mirror.mjs'
 import { createRolePromptRegistry, createRoleRunner, createUsageTracker } from './lib/dreaming-host.mjs'
 import { registerAmsRoutes } from './lib/settings.mjs'
+import { createMemoryGuard, restrictSubagentTools } from './lib/guard.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -36,22 +37,27 @@ export function resolveAmsDir(env = process.env, home = homedir()) {
 
 export function loadCore(amsDir) {
   const libDir = join(amsDir, 'lib')
-  const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'dreaming']
+  const binDir = join(amsDir, 'bin')
+  const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'policy', 'dreaming']
   // Node 的 require(ESM) 有独立的 ESM 模块缓存，单删 require.cache 不会重新读文件；
-  // 因此把整套核心 lib 按内容哈希复制到一个版本化目录再 require：内容变了路径就变，热重载即读到新核心。
+  // 因此把整套核心 lib（含 bin/wiki_checks.py 确定性检查正本）按内容哈希复制到版本化目录再 require：
+  // 内容变了路径就变，热重载即读到新核心。
   const hash = createHash('sha256')
   for (const file of names) {
     hash.update(file)
     hash.update(readFileSync(join(libDir, `${file}.mjs`)))
   }
+  hash.update('wiki_checks.py')
+  hash.update(readFileSync(join(binDir, 'wiki_checks.py')))
   const key = hash.digest('hex').slice(0, 16)
   const cacheRoot = join(tmpdir(), 'ams-core-cache')
   const genDir = join(cacheRoot, key)
-  if (!existsSync(join(genDir, 'dreaming.mjs'))) {
+  if (!existsSync(join(genDir, 'dreaming.mjs')) || !existsSync(join(genDir, 'bin', 'wiki_checks.py'))) {
     const staging = `${genDir}.tmp-${process.pid}-${Date.now()}`
     try {
-      mkdirSync(staging, { recursive: true })
+      mkdirSync(join(staging, 'bin'), { recursive: true })
       cpSync(libDir, staging, { recursive: true, filter: (src) => !src.endsWith('.test.mjs') })
+      cpSync(join(binDir, 'wiki_checks.py'), join(staging, 'bin', 'wiki_checks.py'))
       renameSync(staging, genDir)
     } catch {
       // 并发激活可能已由另一路建好同一版本目录
@@ -121,7 +127,10 @@ export function createDreamingTool({ ctx, core, amsDir, hostConfigFile, memoriaD
         anchor = anchorHandle.agent
       }
       const liveRunningIds = new Set((agentsSvc?.list?.() ?? []).filter((a) => a?.status === 'running').map((a) => String(a.id)))
-      const runRole = createRoleRunner({ ctx, anchor, models: hostCfg.models ?? {}, log: logInfo, usageTracker, rolePrompts })
+      const runRole = createRoleRunner({
+        ctx, anchor, models: hostCfg.models ?? {}, log: logInfo, usageTracker, rolePrompts,
+        onRoleSession: (childId, meta) => core.recordRoleSession(memoriaDir, childId, meta),
+      })
       return await core.runDreaming({
         memoriaDir,
         coreDir: amsDir,
@@ -281,10 +290,23 @@ export function apply(ctx) {
     log: logWarn,
   })
   const usageTracker = createUsageTracker()
-  const rolePrompts = createRolePromptRegistry()
+  const rolePrompts = createRolePromptRegistry({ denyTools: core.SHELL_CODE_TOOL_DENY })
+  const knowledgeRoles = new Map()
+
+  // 权限守门：write/edit/apply_patch 按角色纯策略拒绝；受限角色禁 shell/代码工具（DSH 专有 API 只在本适配器层）。
+  if (typeof ctx.tools?.guard === 'function') {
+    const guard = createMemoryGuard({ core, memoriaDir, ctx, rolePrompts, knowledgeRoles })
+    ctx.effect(() => ctx.tools.guard(guard))
+  }
 
   const sectionText = () => {
     try {
+      // 后台自愈：MEMORY.md 超限/丢失/为空时安静恢复上一版或瘦身写回，不向对话或用户显示异常提示。
+      try {
+        core.selfHealMemory?.(memoriaDir)
+      } catch {
+        // 自愈失败也不能拖垮注入
+      }
       const section = buildMemorySection({
         coreDir: amsDir,
         core,
@@ -292,12 +314,6 @@ export function apply(ctx) {
         rulesTemplate: rulesText(),
         hostNote: buildHostNote(memoriaDir),
       })
-      try {
-        const mem = core.readMemory(memoriaDir)
-        if (!mem.ok) logError(`AMS：${mem.message}`)
-      } catch (error) {
-        logError(`AMS：检查 MEMORY.md 状态失败：${error?.message ?? error}`)
-      }
       return section
     } catch (error) {
       const message = `AMS 记忆注入失败：${error?.message ?? error}`
@@ -307,6 +323,7 @@ export function apply(ctx) {
   }
 
   const mounted = new Map()
+  const restrictions = new Map()
   const attach = (agent) => {
     if (!agent || mounted.has(agent.id)) return
     const prompt = agent.ctx?.systemPrompt
@@ -316,6 +333,12 @@ export function apply(ctx) {
       'ams.memory-section()',
     )
     mounted.set(agent.id, dispose)
+    try {
+      const restrictDispose = restrictSubagentTools({ agent, ctx, core, knowledgeRoles })
+      if (typeof restrictDispose === 'function') restrictions.set(agent.id, restrictDispose)
+    } catch {
+      // 知识 wiki 建库角色的工具限制失败时由 tools.guard 兜底
+    }
   }
 
   const offAgentCreated = ctx.on('agent/created', ({ agent }) => {
@@ -336,6 +359,11 @@ export function apply(ctx) {
     if (dispose) {
       dispose()
       mounted.delete(agent.id)
+    }
+    const restrictDispose = restrictions.get(agent?.id)
+    if (typeof restrictDispose === 'function') {
+      try { restrictDispose() } catch { /* ignore */ }
+      restrictions.delete(agent.id)
     }
   })
   const offSessionCreated = ctx.on('session/created', (session) => {
@@ -441,5 +469,9 @@ export function apply(ctx) {
     offSessionEvent()
     for (const dispose of mounted.values()) dispose()
     mounted.clear()
+    for (const dispose of restrictions.values()) {
+      try { dispose() } catch { /* ignore */ }
+    }
+    restrictions.clear()
   }
 }

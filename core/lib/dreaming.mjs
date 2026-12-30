@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { atomicWriteFile, cleanupStaleTemps, ensureDir, readTextIfExists } from './fsutil.mjs'
-import { memoryFile, readMemory } from './memo.mjs'
+import { memoryFile, readMemory, selfHealMemory } from './memo.mjs'
 import { readState, writeState, setSessionStatus } from './state.mjs'
 import { selectPending } from './select.mjs'
 import { estimateRun, actualCost, modelLabel } from './cost.mjs'
@@ -195,6 +195,11 @@ export async function runDreaming(options) {
 
   ensureDir(memoriaDir)
   cleanupStaleTemps(memoriaDir)
+  try {
+    selfHealMemory(memoriaDir)
+  } catch {
+    // 后台自愈失败不挡运行；organizer 阶段仍会做确定性校验
+  }
   const models = hostConfig.models ?? {}
   const cap = Number(systemConfig.budget_cap_cny ?? 40)
   let stateInfo
@@ -321,7 +326,7 @@ export async function runDreaming(options) {
   const usageByModel = {}
   let success = 0
   const failures = []
-  let organizerDone = true
+  let organizerDone = false
   let budgetStoppedAt = null
   const changes = []
   let indexEntries = lintBefore.entries ?? 0
@@ -343,6 +348,10 @@ export async function runDreaming(options) {
     return result
   }
 
+  // Analyze 阶段：按约 20 份一批顺序推进，每批内 analyzer 并行；所有批次的 analyzer 全部结束后，
+  // 才进入 Organize 阶段，由 organizer 全轮只跑一次（原设计 L116/L118/L119/L132）。
+  const analyzedAll = []
+  let batchesRun = 0
   for (let bi = 0; bi < estimate.batches.length; bi++) {
     const batch = records.slice(bi * BATCH_SIZE, (bi + 1) * BATCH_SIZE)
     const batchEstimate = estimate.batches[bi].total
@@ -382,16 +391,22 @@ export async function runDreaming(options) {
         }
       }
     }
-    const okCount = analyzed.filter((a) => a.ok).length
+    analyzedAll.push(...analyzed.map((a) => ({ ...a, batchIndex: bi + 1 })))
+    batchesRun = bi + 1
+    spent = actualCost(usageByModel, models)
+  }
 
+  // Organize 阶段：所有已运行批次的 analyzer 全部完成后，organizer 全轮只跑一次。
+  if (analyzedAll.length > 0) {
+    const okOnes = analyzedAll.filter((a) => a.ok)
     const beforeOrganizerRaw = readTextIfExists(memoryFile(memoriaDir))
-    const beforeBatchMemory = memorySummary(memoriaDir)
-    const protectedBeforeOrganizer = snapshotProtected(memoriaDir, batch.map((rec) => rec.file), { includeMemory: false })
+    const beforeOrganizerMemory = memorySummary(memoriaDir)
+    const protectedBeforeOrganizer = snapshotProtected(memoriaDir, analyzedAll.map((a) => a.rec.file), { includeMemory: false })
     const organizerSystem = fillTemplate(organizerTemplate, { MEMORIA_PATH: memoriaDir })
     const organizerResult = await callRole('organizer', organizerSystem, {
-      batchIndex: bi + 1,
+      batchIndex: batchesRun,
       index: 'organizer',
-      taskMessage: `本次任务：\n- 记忆目录：${memoriaDir}\n- 本批第 ${bi + 1}/${estimate.batches.length} 批：共 ${batch.length} 份记录，analyzer 成功 ${okCount} 份（${analyzed.filter((a) => a.ok).map((a) => a.rec.name).join('、') || '（本批没有成功的 analyzer）'}）\n请按系统指令完成全局整理；完成后只返回规定的一行 JSON，不要把结果用消息工具发给上级。`,
+      taskMessage: `本次任务：\n- 记忆目录：${memoriaDir}\n- 本轮共 ${batchesRun}/${estimate.batches.length} 批：共 ${analyzedAll.length} 份记录，所有 analyzer 已结束；analyzer 成功 ${okOnes.length} 份（${okOnes.map((a) => a.rec.name).join('、') || '（本轮没有成功的 analyzer）'}）\n请按系统指令完成全局整理；完成后只返回规定的一行 JSON，不要把结果用消息工具发给上级。`,
     })
     const parsed = organizerResult.ok ? parseOrganizerJson(organizerResult.output) : null
 
@@ -437,17 +452,18 @@ export async function runDreaming(options) {
           organizerError += `；恢复上一版 MEMORY.md 失败：${cleanError(error)}`
         }
       }
-      for (const a of analyzed) {
+      for (const a of analyzedAll) {
         const reason = a.ok ? organizerError : `analyzer 失败：${a.error}；organizer：${organizerError}`
         const prevAttempts = Number(state.sessions[a.rec.sessionId]?.attempts ?? 0)
         setSessionStatus(state, a.rec.sessionId, 'failed', { file: a.rec.name, attempts: prevAttempts + 1, last_error: reason })
         failures.push({ file: a.rec.name, reason })
       }
     } else {
+      organizerDone = true
       indexEntries = lintAfter.entries
-      if (beforeBatchMemory.lines > afterMemory.lines || beforeBatchMemory.bytes > afterMemory.bytes) slimmed = true
+      if (beforeOrganizerMemory.lines > afterMemory.lines || beforeOrganizerMemory.bytes > afterMemory.bytes) slimmed = true
       if (Array.isArray(parsed.changes)) changes.push(...parsed.changes.map((c) => String(c)))
-      for (const a of analyzed) {
+      for (const a of analyzedAll) {
         const prevAttempts = Number(state.sessions[a.rec.sessionId]?.attempts ?? 0)
         if (a.ok) {
           success += 1
@@ -462,13 +478,10 @@ export async function runDreaming(options) {
     }
     writeState(memoriaDir, state)
     spent = actualCost(usageByModel, models)
-    rows = afterMemory.ok ? afterMemory.lines : (lintAfter ? memorySummary(memoriaDir).lines : 0)
-    bytes = afterMemory.ok ? afterMemory.bytes : memorySummary(memoriaDir).bytes
   }
 
   // 因预算中途停下的剩余会话：保持待整理状态，本轮算未成功。
   if (budgetStoppedAt !== null) {
-    organizerDone = false
     for (const rec of records.slice(budgetStoppedAt * BATCH_SIZE)) {
       failures.push({ file: rec.name, reason: `预算闸挡下未运行（已花约 ${spent.toFixed(4)} 元，封顶 ${cap} 元）` })
     }

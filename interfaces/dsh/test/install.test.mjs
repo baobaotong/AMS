@@ -48,6 +48,7 @@ function fakeSession(id, events = []) {
 function fakeContext() {
   const listeners = new Map()
   const tools = []
+  const guards = []
   const logs = []
   const state = { agents: [], sessions: [] }
   const ctx = {
@@ -74,6 +75,13 @@ function fakeContext() {
         tools.push(tool)
         return () => {}
       },
+      guard(fn) {
+        guards.push(fn)
+        return () => {
+          const at = guards.indexOf(fn)
+          if (at >= 0) guards.splice(at, 1)
+        }
+      },
     },
     logger: {
       info: (m) => logs.push(['info', String(m)]),
@@ -85,6 +93,7 @@ function fakeContext() {
   return {
     ctx,
     tools,
+    guards,
     logs,
     state,
     emit(event, ...args) {
@@ -111,7 +120,7 @@ function installClean(home) {
   return { amsDir, memoriaDir, dshHome }
 }
 
-test('干净目录安装验收：注入规则与 MEMORY.md、MEMORY 缺失大声报、规则缺失激活失败、原文自动写入、dreaming 工具已注册', () => {
+test('干净目录安装验收：注入规则与 MEMORY.md、MEMORY 缺失后台自愈、规则缺失激活失败、原文自动写入、dreaming 工具已注册', () => {
   const t = makeTemp('ams-clean-install-')
   const savedEnv = { AMS_HOME: process.env.AMS_HOME, DSH_HOME: process.env.DSH_HOME, DSH_PROFILE: process.env.DSH_PROFILE }
   try {
@@ -121,9 +130,13 @@ test('干净目录安装验收：注入规则与 MEMORY.md、MEMORY 缺失大声
     process.env.DSH_HOME = dshHome
     process.env.DSH_PROFILE = 'desktop'
     const fake = fakeContext()
-    const cleanup = apply(fake.ctx)
+      const cleanup = apply(fake.ctx)
     try {
       assert.equal(fake.tools.some((tool) => tool.name === 'dreaming'), true)
+      // 权限守门已注册：普通会话写 notes 放行，写 wiki 拒绝
+      assert.equal(fake.guards.length, 1)
+      assert.equal(fake.guards[0]({ name: 'write', agent: fake.state.agents[0] ?? { id: 'session-clean-1', session: { id: 'session-clean-1', header: { cwd: memoriaDir } } }, arguments: { file_path: join(memoriaDir, 'Memory notes', 'a.md') } }), undefined)
+      assert.match(fake.guards[0]({ name: 'write', agent: { id: 'session-clean-1', session: { id: 'session-clean-1', header: { cwd: memoriaDir } } }, arguments: { file_path: join(memoriaDir, 'Memory wiki', 'a.md') } }), /AMS 权限拒绝/)
       const session = fakeSession('session-clean-1')
       const { agent, captured } = fakeAgent('session-clean-1', session)
       fake.state.agents.push(agent)
@@ -137,13 +150,16 @@ test('干净目录安装验收：注入规则与 MEMORY.md、MEMORY 缺失大声
       assert.equal(text.includes('当前记忆索引（MEMORY.md）'), true)
       assert.equal(text.includes('还没有整理出记忆线索'), true)
       assert.equal(text.includes('read` / `grep` / `glob`'), true)
-      // MEMORY.md 缺失 → 大声报，不注入正常索引段
+      // MEMORY.md 缺失 → 后台自愈安静恢复上一版可用索引，不向提示词/用户显示异常告警
       cpSync(join(memoriaDir, 'MEMORY.md'), join(t.dir, 'MEMORY.md.saved'))
       rmSync(join(memoriaDir, 'MEMORY.md'))
       const broken = captured.section.text()
-      assert.equal(broken.includes('⚠️ AMS 记忆索引异常'), true)
-      assert.equal(broken.includes('缺失'), true)
-      assert.equal(broken.includes('### 当前记忆索引（MEMORY.md）\n'), false)
+      assert.equal(broken.includes('⚠️'), false)
+      assert.equal(broken.includes('异常'), false)
+      assert.equal(broken.includes('缺失'), false)
+      assert.equal(broken.includes('### 当前记忆索引（MEMORY.md）\n'), true)
+      assert.equal(broken.includes('还没有整理出记忆线索'), true)
+      assert.equal(existsSync(join(memoriaDir, 'MEMORY.md')), true, '后台应恢复 MEMORY.md')
       writeFileSync(join(memoriaDir, 'MEMORY.md'), readFileSync(join(t.dir, 'MEMORY.md.saved'), 'utf8'), 'utf8')
       // 会话事件 → 原文落盘（零模型调用）
       const event = {

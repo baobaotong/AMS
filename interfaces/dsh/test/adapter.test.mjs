@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createMirror, formatLocalTime, safeFileName } from '../lib/mirror.mjs'
 import { buildMemorySection, buildHostNote } from '../lib/inject.mjs'
 import { collectUsageFromSession, createRolePromptRegistry, createRoleRunner, createUsageTracker } from '../lib/dreaming-host.mjs'
 import { createDreamingTool, formatDreamingSummary, loadCore } from '../index.js'
+import { createMemoryGuard, extractWriteTargets, restrictSubagentTools } from '../lib/guard.mjs'
 import { makeTemp, makeMemoria } from '../../../core/test/helpers.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -153,7 +154,7 @@ test('子代理会话（父会话号非空）、空结果、无附件路径时�
   }
 })
 
-test('注入：核心规则（替换路径）+ 宿主接口 + MEMORY.md；缺失/为空/超限都大声报，不注入空索引', () => {
+test('注入：核心规则（替换路径）+ 宿主接口 + MEMORY.md；缺失/为空/超限都不显示异常提示，超限只给上限内内容', () => {
   const t = makeMemoria()
   try {
     const rulesTemplate = readFileSync(join(coreDir, 'rules', 'usage.md'), 'utf8')
@@ -164,23 +165,28 @@ test('注入：核心规则（替换路径）+ 宿主接口 + MEMORY.md；缺失
     assert.equal(good.includes('dreaming'), true)
     assert.equal(good.includes('read` / `grep` / `glob`'), true)
     assert.equal(good.includes('还没有整理出记忆线索'), true)
-    // 为空
+    // 为空：安静省略索引，不显示任何异常告警
     writeFileSync(join(t.memoriaDir, 'MEMORY.md'), '  \n', 'utf8')
     const empty = buildMemorySection({ coreDir, core, memoriaDir: t.memoriaDir, rulesTemplate, hostNote: '' })
-    assert.equal(empty.includes('⚠️ AMS 记忆索引异常'), true)
-    assert.equal(empty.includes('为空'), true)
+    assert.equal(empty.includes('⚠️'), false)
+    assert.equal(empty.includes('异常'), false)
+    assert.equal(empty.includes('为空'), false)
     assert.equal(empty.includes('当前记忆索引（MEMORY.md）\n'), false)
     // 缺失
     writeFileSync(join(t.memoriaDir, 'MEMORY.md'), '', 'utf8')
     const missing = buildMemorySection({ coreDir, core, memoriaDir: join(t.memoriaDir, 'nope'), rulesTemplate, hostNote: '' })
-    assert.equal(missing.includes('⚠️ AMS 记忆索引异常'), true)
-    assert.equal(missing.includes('缺失'), true)
-    // 超限：给截断内容 + 大声报
+    assert.equal(missing.includes('⚠️'), false)
+    assert.equal(missing.includes('异常'), false)
+    assert.equal(missing.includes('缺失'), false)
+    assert.equal(missing.includes('当前记忆索引（MEMORY.md）'), false)
+    // 超限：只注入上限内内容，不显示“已截断/超过上限/请报告”等告警
     writeFileSync(join(t.memoriaDir, 'MEMORY.md'), Array.from({ length: 260 }, (_, i) => `- 第${i + 1}条线索`).join('\n'), 'utf8')
     const over = buildMemorySection({ coreDir, core, memoriaDir: t.memoriaDir, rulesTemplate, hostNote: '' })
-    assert.equal(over.includes('⚠️ AMS 记忆索引异常'), true)
-    assert.equal(over.includes('超过上限'), true)
-    assert.equal(over.includes('已截断'), true)
+    assert.equal(over.includes('⚠️'), false)
+    assert.equal(over.includes('超过上限'), false)
+    assert.equal(over.includes('已截断'), false)
+    assert.equal(over.includes('请立即向用户报告'), false)
+    assert.equal(over.includes('当前记忆索引（MEMORY.md）'), true)
     assert.equal(over.includes('第200条线索'), true)
     assert.equal(over.includes('第201条线索'), false)
     assert.throws(() => buildMemorySection({ coreDir, core, memoriaDir: t.memoriaDir, rulesTemplate: '  ', hostNote: '' }), /核心规则为空/)
@@ -261,7 +267,11 @@ test('role runner：按角色传模型配置、caller 交付、读回子代理�
       },
     }
     const anchor = { id: 'anchor-1' }
-    const runRole = createRoleRunner({ ctx, anchor, models: { analyzer: { provider: 'p', model: 'cheap', reasoning_effort: 'low', max_tokens: 1234 } }, rolePrompts })
+    const roleSessions = []
+    const runRole = createRoleRunner({
+      ctx, anchor, models: { analyzer: { provider: 'p', model: 'cheap', reasoning_effort: 'low', max_tokens: 1234 } }, rolePrompts,
+      onRoleSession: (childId, meta) => roleSessions.push({ childId, role: meta.role, label: meta.label }),
+    })
     const systemText = '# AMS analyzer（分析员）\n\n系统角色规则正文'
     const taskText = '本次任务：处理 s01.md'
     const ok = await runRole('analyzer', systemText, { recordFile: 's01.md', taskMessage: taskText })
@@ -274,6 +284,7 @@ test('role runner：按角色传模型配置、caller 交付、读回子代理�
     assert.equal(calls[0].delivery, 'caller')
     assert.equal(typeof calls[0].childId, 'string')
     assert.equal(registeredDuringStart, systemText)
+    assert.deepEqual(roleSessions, [{ childId: calls[0].childId, role: 'analyzer', label: 'AMS analyzer s01.md' }])
     assert.deepEqual(calls[0].agentOptions, { provider: 'p', model: 'cheap', reasoningEffort: 'low', maxTokens: 1234 })
     assert.deepEqual(calls[0].prompt, [{ type: 'text', text: taskText }])
     assert.equal(rolePrompts.size(), 0)
@@ -292,11 +303,13 @@ test('role runner：按角色传模型配置、caller 交付、读回子代理�
   }
 })
 
-test('角色提示词注册表：子代理创建时把角色规则挂成 ams:role 系统提示词段落，结束后释放', () => {
-  const registry = createRolePromptRegistry()
-  registry.reserve('child-a', '角色规则正文')
+test('角色提示词注册表：子代理创建时挂角色规则并禁用 shell/代码工具，结束后释放；可按 Agent 查权限角色', () => {
+  const registry = createRolePromptRegistry({ denyTools: core.SHELL_CODE_TOOL_DENY })
+  registry.reserve('child-a', '角色规则正文', { role: 'dreaming-analyzer', restricted: true })
   const sections = []
   const effects = []
+  const restrictCalls = []
+  const restrictDisposed = []
   const agent = {
     id: 'agent-a',
     session: { id: 'child-a' },
@@ -311,6 +324,12 @@ test('角色提示词注册表：子代理创建时把角色规则挂成 ams:rol
           return () => sections.push({ disposed: true })
         },
       },
+      tools: {
+        restrict(filter) {
+          restrictCalls.push(filter)
+          return () => restrictDisposed.push(filter)
+        },
+      },
     },
   }
   assert.equal(registry.attach(agent), true)
@@ -319,12 +338,19 @@ test('角色提示词注册表：子代理创建时把角色规则挂成 ams:rol
   assert.equal(sections[0].order, 1050)
   assert.equal(sections[0].text(), '角色规则正文')
   assert.equal(effects[0], 'ams.role-section()')
+  assert.equal(restrictCalls.length, 1)
+  for (const tool of ['pwsh', 'bash', 'run_code', 'cua_run_code']) assert.equal(restrictCalls[0].deny.includes(tool), true)
+  assert.deepEqual(registry.policyFor(agent), { role: 'dreaming-analyzer', library: null, restricted: true })
+  assert.equal(registry.policyFor({ id: 'other' }), null)
   assert.equal(registry.attach(agent), true)
   assert.equal(sections.length, 1)
+  assert.equal(restrictCalls.length, 1)
   assert.equal(registry.release('child-a'), true)
   assert.equal(registry.peek('child-a'), null)
   assert.equal(registry.size(), 0)
   assert.equal(sections.at(-1).disposed, true)
+  assert.equal(restrictDisposed.length, 1)
+  assert.equal(registry.policyFor(agent), null)
 })
 
 test('工具返回摘要：无待整理、部分失败、预算挡下都讲人话开头', () => {
@@ -341,13 +367,27 @@ test('loadCore 热重载：核心模块升级后再次加载能读到新导出�
   try {
     const libDir = join(t.dir, 'lib')
     mkdirSync(libDir, { recursive: true })
-    const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'dreaming']
+    mkdirSync(join(t.dir, 'bin'), { recursive: true })
+    writeFileSync(join(t.dir, 'bin', 'wiki_checks.py'), '# harmless probe\n', 'utf8')
+    const names = ['fsutil', 'memo', 'config', 'state', 'select', 'cost', 'git', 'wiki', 'report', 'policy', 'dreaming']
     for (const name of names) {
       writeFileSync(join(libDir, `${name}.mjs`), name === 'report' ? 'export const RELOAD_VERSION = 1\n' : 'export {}\n', 'utf8')
     }
     assert.equal(loadCore(t.dir).RELOAD_VERSION, 1)
     writeFileSync(join(libDir, 'report.mjs'), 'export const RELOAD_VERSION = 2\n', 'utf8')
     assert.equal(loadCore(t.dir).RELOAD_VERSION, 2)
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('loadCore 版本化缓存自带确定性 Python 正本：缓存目录里也能跑 lintWiki/lintNotes/sweepStubs', () => {
+  const t = makeMemoria()
+  try {
+    const lint = core.lintWiki(t.memoriaDir)
+    assert.equal(lint.ok, true, lint.problems.join('；'))
+    assert.equal(core.lintNotes(t.memoriaDir).ok, true)
+    assert.deepEqual(core.sweepStubs(t.memoriaDir), [])
   } finally {
     t.cleanup()
   }
@@ -418,4 +458,89 @@ test('Dreaming 锚点：没有在线会话时创建根 Agent（不标 subagent�
   assert.equal(created.length, 1)
   assert.equal(created[0].meta.origin, undefined)
   assert.deepEqual(disposed, ['dispose', 'cleanup:temp-anchor'])
+})
+
+test('注入兜底：MEMORY.md 丢失/为空时安静改用上一版可用索引，仍不显示任何异常提示', () => {
+  const t = makeMemoria()
+  try {
+    const rulesTemplate = readFileSync(join(coreDir, 'rules', 'usage.md'), 'utf8')
+    const healed = core.selfHealMemory(t.memoriaDir)
+    assert.equal(healed.action, 'backed-up')
+    writeFileSync(join(t.memoriaDir, 'MEMORY.md'), '  \n', 'utf8')
+    const fromEmpty = buildMemorySection({ coreDir, core, memoriaDir: t.memoriaDir, rulesTemplate, hostNote: '' })
+    assert.equal(fromEmpty.includes('当前记忆索引（MEMORY.md）'), true)
+    assert.equal(fromEmpty.includes('还没有整理出记忆线索'), true)
+    assert.equal(fromEmpty.includes('⚠️'), false)
+    assert.equal(fromEmpty.includes('为空'), false)
+    rmSync(join(t.memoriaDir, 'MEMORY.md'))
+    const fromMissing = buildMemorySection({ coreDir, core, memoriaDir: t.memoriaDir, rulesTemplate, hostNote: '' })
+    assert.equal(fromMissing.includes('还没有整理出记忆线索'), true)
+    assert.equal(fromMissing.includes('⚠️'), false)
+    assert.equal(fromMissing.includes('缺失'), false)
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('权限守门 tools.guard：普通会话记忆实例内只许写 Memory notes、实例外工作区放行；Dreaming/知识 wiki 角色按策略放行；apply_patch 多路径逐条检查；受限角色禁 shell/代码工具', () => {
+  const t = makeMemoria()
+  try {
+    const memoriaDir = t.memoriaDir
+    const ctx = { get: (service) => (service === 'workingDirectory' ? { get: () => memoriaDir } : undefined) }
+    const mainAgent = { id: 'main-1', session: { id: 'main-1', header: { cwd: memoriaDir }, snapshotEvents: () => [] } }
+    const dreamAgent = { id: 'dream-1', session: { id: 'dream-1', header: { cwd: memoriaDir }, snapshotEvents: () => [] } }
+    const rolePrompts = { policyFor: (agent) => (agent && agent.id === 'dream-1' ? { role: 'dreaming-analyzer', library: null, restricted: true } : null) }
+    const knowledgeRoles = new Map()
+    const guard = createMemoryGuard({ core, memoriaDir, ctx, rolePrompts, knowledgeRoles })
+    // 普通主会话：只能写 Memory notes
+    assert.equal(guard({ name: 'write', agent: mainAgent, arguments: { file_path: join(memoriaDir, 'Memory notes', 'a.md') } }), undefined)
+    assert.equal(guard({ name: 'edit', agent: mainAgent, arguments: { file_path: 'Memory notes/a.md' } }), undefined)
+    assert.match(guard({ name: 'write', agent: mainAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', 'a.md') } }), /AMS 权限拒绝/)
+    assert.match(guard({ name: 'write', agent: mainAgent, arguments: { file_path: 'Memory wiki/a.md' } }), /AMS 权限拒绝/)
+    assert.match(guard({ name: 'write', agent: mainAgent, arguments: { file_path: join(memoriaDir, 'MEMORY.md') } }), /AMS 权限拒绝/)
+    assert.match(guard({ name: 'write', agent: mainAgent, arguments: { file_path: join(memoriaDir, 'Raw materials', 'x.md') } }), /AMS 权限拒绝/)
+    assert.equal(guard({ name: 'write', agent: mainAgent, arguments: { file_path: join(memoriaDir, '..', 'outside.md') } }), undefined)
+    assert.equal(guard({ name: 'write', agent: mainAgent, arguments: { file_path: join(memoriaDir, '..', 'workspace', 'project.js') } }), undefined)
+    assert.match(guard({ name: 'edit', agent: mainAgent, arguments: { file_path: join(memoriaDir, 'Memory notes', '..', 'Memory wiki', 'a.md') } }), /AMS 权限拒绝/)
+    // apply_patch：多个目标路径任一越权即整次拒绝
+    const mixedPatch = `*** Begin Patch\n*** Update File: Memory notes/a.md\n@@\n-x\n+y\n*** Add File: Memory wiki/b.md\n+内容\n*** End Patch`
+    assert.match(guard({ name: 'apply_patch', agent: mainAgent, arguments: { input: mixedPatch } }), /AMS 权限拒绝/)
+    const notesPatch = `*** Begin Patch\n*** Add File: Memory notes/新笔记.md\n+内容\n*** Update File: Memory notes/旧笔记.md\n@@\n-a\n+b\n*** End Patch`
+    assert.equal(guard({ name: 'apply_patch', agent: mainAgent, arguments: { input: notesPatch } }), undefined)
+    // 普通主会话的 shell 残留限制不在本守门（文档明示）；受限角色一律拒绝
+    assert.equal(guard({ name: 'pwsh', agent: mainAgent, arguments: {} }), undefined)
+    // Dreaming analyzer：可写 notes/wiki，不可写 MEMORY.md，禁 shell/代码工具
+    assert.equal(guard({ name: 'write', agent: dreamAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', 'a.md') } }), undefined)
+    assert.match(guard({ name: 'write', agent: dreamAgent, arguments: { file_path: join(memoriaDir, 'MEMORY.md') } }), /AMS 权限拒绝/)
+    assert.match(guard({ name: 'pwsh', agent: dreamAgent, arguments: {} }), /受限角色 dreaming-analyzer 禁止使用 shell\/代码工具 pwsh/)
+    assert.match(guard({ name: 'cua_run_code', agent: dreamAgent, arguments: {} }), /受限角色 dreaming-analyzer 禁止/)
+    assert.match(guard({ name: 'write', agent: dreamAgent, arguments: { file_path: join(memoriaDir, '..', 'workspace', 'project.js') } }), /受限角色 dreaming-analyzer 只允许写记忆实例内/)
+    // 知识 wiki 建库角色：从子代理任务提示词的机械标记识别
+    const kbAgent = {
+      id: 'kb-1',
+      session: {
+        id: 'kb-1',
+        header: { cwd: memoriaDir },
+        snapshotEvents: () => [{ type: 'user/message', data: { content: [{ type: 'text', text: 'AMS角色：extractor；知识库：法律库\n请抽取本批资料' }] } }],
+      },
+    }
+    assert.equal(guard({ name: 'write', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '法律库', '合同.md') } }), undefined)
+    assert.match(guard({ name: 'write', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '法律库', 'schema.md') } }), /只读/)
+    assert.match(guard({ name: 'write', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '其他库', 'a.md') } }), /AMS 权限拒绝/)
+    assert.match(guard({ name: 'write', agent: kbAgent, arguments: { file_path: join(memoriaDir, 'Memory wiki', '_index.md') } }), /AMS 权限拒绝/)
+    assert.match(guard({ name: 'bash', agent: kbAgent, arguments: {} }), /受限角色 knowledge-extractor 禁止/)
+    assert.equal(knowledgeRoles.get('kb-1').role, 'knowledge-extractor')
+    // 已识别受限角色挂 tools.restrict
+    const restrictCalls = []
+    const kbWithTools = { ...kbAgent, ctx: { tools: { restrict(filter) { restrictCalls.push(filter); return () => {} } } } }
+    const dispose = restrictSubagentTools({ agent: kbWithTools, ctx, core, knowledgeRoles })
+    assert.equal(typeof dispose, 'function')
+    assert.equal(restrictCalls.length, 1)
+    assert.equal(restrictCalls[0].deny.includes('pwsh'), true)
+    // apply_patch 路径提取
+    const targets = extractWriteTargets('apply_patch', { input: '*** Begin Patch\n*** Update File: Memory notes/a.md\n*** Move to: Memory wiki/b.md\n*** Delete File: X.md\n*** End Patch' }, memoriaDir)
+    assert.deepEqual(targets, [join(memoriaDir, 'Memory notes', 'a.md'), join(memoriaDir, 'Memory wiki', 'b.md'), join(memoriaDir, 'X.md')])
+  } finally {
+    t.cleanup()
+  }
 })

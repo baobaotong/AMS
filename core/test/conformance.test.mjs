@@ -39,6 +39,7 @@ test('提示词：analyzer 系统提示词覆盖参考件职责，并把 notes �
     '_index.md',
     '100KB',
     '不照抄原文或整篇项目文档',
+    '来源会话：<会话号>',
     'summary',
   ]) assert.equal(prompt.includes(needle), true, `analyzer 提示词缺少：${needle}`)
   assert.equal(prompt.includes('只读不改写、不删除'), false, 'analyzer 不应再把 Memory notes 当作只读')
@@ -63,6 +64,9 @@ test('提示词：organizer 系统提示词覆盖参考件职责，并允许整�
     '100KB',
     '一行 JSON',
     '不照抄原文或整篇项目文档',
+    '注入前自查 `MEMORY.md`',
+    '不要向用户显示',
+    '来源会话：<会话号>',
   ]) assert.equal(prompt.includes(needle), true, `organizer 提示词缺少：${needle}`)
   assert.equal(prompt.includes('`Memory notes/` 与 `Raw materials/` 是只读的'), false, 'organizer 不应再把 Memory notes 当作只读')
   assert.equal(prompt.includes('{{MEMORIA_PATH}}'), true)
@@ -81,6 +85,7 @@ test('规则注入：会话规则明确先读 NOTES.md、当场写 Memory notes 
     'Dreaming 在会话之间用原文校验、更新过时内容、合并重复笔记',
     'Dreaming：analyzer 可写 `Memory notes/`',
     'organizer 可整理 `Memory notes/`',
+    '来源会话：<会话号>',
   ]) assert.equal(rules.includes(needle), true, `usage.md 缺少：${needle}`)
   for (const forbidden of ['DSH', 'grep', 'glob', 'dreaming` 工具']) {
     assert.equal(rules.includes(forbidden), false, `核心规则不应写死宿主工具/名称：${forbidden}`)
@@ -101,7 +106,7 @@ test('模板：四层目录、NOTES.md 结构与唯一根 _index.md 齐全', () 
     '.gitignore',
   ]) assert.equal(existsSync(join(templateDir, rel)), true, `模板缺少：${rel}`)
   const notes = read('memoria-template', 'Memory notes', 'NOTES.md')
-  for (const needle of ['当前目标', '整体计划', '自己定的记忆使用规则']) assert.equal(notes.includes(needle), true)
+  for (const needle of ['当前目标', '整体计划', '自己定的记忆使用规则', '来源会话：<会话号>']) assert.equal(notes.includes(needle), true)
   const index = read('memoria-template', 'Memory wiki', '_index.md')
   assert.equal(index.includes('从哪里开始'), true)
   assert.equal(existsSync(join(templateDir, 'Memory wiki', '_index.md')), true)
@@ -124,6 +129,10 @@ test('知识 wiki 建库引导：指南含 schema/库名拍板、五角色、失
     '立刻中止',
     'sweep-stubs',
     'lint-wiki',
+    'wiki_checks.py',
+    'knowledge-start',
+    'knowledge-finalize',
+    'AMS角色：',
     '检索手册.md',
     '普通 Markdown',
     '原始资料实际位置',

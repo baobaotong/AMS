@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteFile, cleanupStaleTemps, optimisticEdit, readTextIfExists, appendText } from '../lib/fsutil.mjs'
-import { MEMORY_MAX_BYTES, MEMORY_MAX_LINES, capMemoryText, measureText, readMemory } from '../lib/memo.mjs'
+import { MEMORY_MAX_BYTES, MEMORY_MAX_LINES, capMemoryText, measureText, memoryBackupFile, readMemory, selfHealMemory } from '../lib/memo.mjs'
 import { DEFAULT_SYSTEM_CONFIG, expandPath, isValidTime, loadHostConfig, loadSystemConfig, parseTimeToMinutes } from '../lib/config.mjs'
 import { readState, writeState, setSessionStatus, emptyState } from '../lib/state.mjs'
 import { parseIdentityCard, selectPending, scanRawSessions } from '../lib/select.mjs'
@@ -208,6 +208,77 @@ test('选材：只选主会话且有记录；已整理跳过；续写变长重�
     assert.deepEqual(sel3.selected.map((r) => r.sessionId), ['s-child', 's-old'])
     const sel4 = selectPending({ memoriaDir: t.memoriaDir, state, onlySessions: ['no-such'] })
     assert.deepEqual(sel4.missing, ['no-such'])
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('子会话选材：只选写过笔记的子会话（按笔记来源会话标注判断）；Dreaming 角色会话永远跳过', () => {
+  const t = makeMemoria()
+  try {
+    writeRawSession(t.memoriaDir, 's-main', { start: '2026-12-01 10:00' })
+    writeRawSession(t.memoriaDir, 's-child', { parent: 's-main', start: '2026-12-01 10:05' })
+    writeRawSession(t.memoriaDir, 's-child2', { parent: 's-main', start: '2026-12-01 10:06' })
+    // NOTES.md 不算普通笔记：即使写了来源会话也不让子会话进入选材
+    writeFileSync(join(t.memoriaDir, 'Memory notes', 'NOTES.md'), '# 总文件\n\n来源会话：s-child2\n\n当前目标：测试\n', 'utf8')
+    const before = selectPending({ memoriaDir: t.memoriaDir, state: emptyState() })
+    assert.deepEqual(before.selected.map((r) => r.sessionId), ['s-main'])
+    // 普通笔记标注来源会话：s-child 写过笔记 → 被纳入；多场会话号可顿号/逗号分隔
+    mkdirSync(join(t.memoriaDir, 'Memory notes', '主题'), { recursive: true })
+    writeFileSync(join(t.memoriaDir, 'Memory notes', '主题', 'child-rule.md'), '# 子会话规则\n\n来源会话：s-child，s-extra\n\n正文\n', 'utf8')
+    const withNote = selectPending({ memoriaDir: t.memoriaDir, state: emptyState() })
+    assert.deepEqual(withNote.selected.map((r) => r.sessionId), ['s-main', 's-child'])
+    // Dreaming 自己的角色子代理会话登记后，即使有笔记也永远跳过（防自循环）
+    mkdirSync(join(t.memoriaDir, 'Dreaming'), { recursive: true })
+    writeFileSync(join(t.memoriaDir, 'Dreaming', 'role-sessions.json'), JSON.stringify([{ sessionId: 's-child', role: 'analyzer' }]), 'utf8')
+    const afterRole = selectPending({ memoriaDir: t.memoriaDir, state: emptyState() })
+    assert.deepEqual(afterRole.selected.map((r) => r.sessionId), ['s-main'])
+  } finally {
+    t.cleanup()
+  }
+})
+
+test('MEMORY.md 后台自愈：合法时留上一版可用索引；超限/缺失/为空优先恢复上一版；没有上一版才确定性瘦身；绝不抛异常', () => {
+  const t = makeMemoria()
+  try {
+    const good = readFileSync(join(t.memoriaDir, 'MEMORY.md'), 'utf8')
+    const first = selfHealMemory(t.memoriaDir)
+    assert.equal(first.action, 'backed-up')
+    assert.equal(readFileSync(memoryBackupFile(t.memoriaDir), 'utf8'), good)
+    // 超限：恢复上一版可用索引
+    writeFileSync(join(t.memoriaDir, 'MEMORY.md'), Array.from({ length: 201 }, (_, i) => `- 坏行 ${i + 1}`).join('\n'), 'utf8')
+    const restored = selfHealMemory(t.memoriaDir)
+    assert.equal(restored.action, 'restored-backup')
+    assert.equal(readFileSync(join(t.memoriaDir, 'MEMORY.md'), 'utf8'), good)
+    assert.equal(readMemory(t.memoriaDir).ok, true)
+    // 缺失/为空：恢复上一版
+    writeFileSync(join(t.memoriaDir, 'MEMORY.md'), '', 'utf8')
+    assert.equal(selfHealMemory(t.memoriaDir).action, 'restored-backup')
+    assert.equal(readFileSync(join(t.memoriaDir, 'MEMORY.md'), 'utf8'), good)
+    rmSync(join(t.memoriaDir, 'MEMORY.md'))
+    assert.equal(selfHealMemory(t.memoriaDir).action, 'restored-backup')
+    assert.equal(readFileSync(join(t.memoriaDir, 'MEMORY.md'), 'utf8'), good)
+    // 没有上一版：超限 → 按上限确定性瘦身后写回并通过校验
+    const fresh = makeTemp('ams-memo-slim-')
+    try {
+      writeFileSync(join(fresh.dir, 'MEMORY.md'), Array.from({ length: 260 }, (_, i) => `- 线索 ${i + 1}`).join('\n'), 'utf8')
+      const slimmed = selfHealMemory(fresh.dir)
+      assert.equal(slimmed.action, 'slimmed')
+      const mem = readMemory(fresh.dir)
+      assert.equal(mem.ok, true)
+      assert.equal(mem.lines <= MEMORY_MAX_LINES, true)
+      assert.equal(mem.bytes <= MEMORY_MAX_BYTES, true)
+      // 既缺文件又没有上一版：安静返回 no-backup，不抛异常
+      const emptyDir = makeTemp('ams-memo-empty-')
+      try {
+        assert.equal(selfHealMemory(emptyDir.dir).action, 'no-backup')
+        assert.equal(selfHealMemory(join(emptyDir.dir, 'nope')).action, 'no-backup')
+      } finally {
+        emptyDir.cleanup()
+      }
+    } finally {
+      fresh.cleanup()
+    }
   } finally {
     t.cleanup()
   }

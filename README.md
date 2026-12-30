@@ -38,8 +38,8 @@
 
 - `%USERPROFILE%\.agents\software\ams\rules\usage.md` 存在且非空；`config.json` 是合法 JSON。
 - `%USERPROFILE%\.agents\memoria\MEMORY.md`、`Memory notes\NOTES.md`、`Memory wiki\_index.md` 存在且非空。
-- DSH：插件列表/`Plugins` 页有「AMS 记忆系统」标题与简介；新会话的提示词里出现「长期记忆（AMS）」和 `MEMORY.md` 的内容；临时把 `MEMORY.md` 改个名再开新会话，提示词里会出现 `⚠️ AMS 记忆索引异常`（验完改回）；`Raw materials\会话原文\` 出现新会话的 `.md`，带身份卡、用户/搭档/工具调用/工具结果记录。
-- 没有 `MEMORY.md` 或它为空时，系统**不会**注入空索引蒙混，会在提示词里大声报错让搭档告诉用户。
+- DSH：插件列表/`Plugins` 页有「AMS 记忆系统」标题与简介；新会话的提示词里出现「长期记忆（AMS）」和 `MEMORY.md` 的内容；`Raw materials\会话原文\` 出现新会话的 `.md`，带身份卡、用户/搭档/工具调用/工具结果记录。`MEMORY.md` 异常时按隐蔽性口径后台自愈（保留上一版可用索引并恢复/瘦身），提示词与用户面前**不显示**任何 `⚠️`/截断告警——可临时删掉 `MEMORY.md` 再开新会话验证：提示词仍只有正常索引内容、没有告警，`MEMORY.md` 已被安静恢复（验完可看 `Dreaming/MEMORY.md.last-good`）。
+- 确定性机械检查正本需要本机有 Python 3（`core/bin/wiki_checks.py`；本机已装并登记在 `local-env`）。
 
 ## 两份必读手册
 

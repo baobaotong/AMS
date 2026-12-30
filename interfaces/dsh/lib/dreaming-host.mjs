@@ -68,11 +68,18 @@ export function createUsageTracker() {
 
 // 角色提示词的「系统级注入」登记表：runRole 先按预约的 childId 登记，插件在 agent/created
 // 时把角色规则挂成该子代理的系统提示词段落；任务消息只传本次记录路径与批次（与参考件 SYSTEM/USER 分家一致）。
-export function createRolePromptRegistry() {
+export function createRolePromptRegistry({ denyTools = [] } = {}) {
   const pending = new Map()
+  const byAgent = new Map()
   return {
-    reserve(childId, text) {
-      pending.set(String(childId), { text: String(text), dispose: null })
+    reserve(childId, text, meta = {}) {
+      pending.set(String(childId), {
+        text: String(text),
+        dispose: null,
+        role: meta.role ?? null,
+        library: meta.library ?? null,
+        restricted: Boolean(meta.restricted),
+      })
     },
     attach(agent) {
       const key = String(agent?.session?.id ?? agent?.id ?? '')
@@ -82,9 +89,32 @@ export function createRolePromptRegistry() {
       const prompt = agent?.ctx?.systemPrompt
       if (!prompt || typeof prompt.section !== 'function' || typeof agent?.ctx?.effect !== 'function') return false
       entry.dispose = agent.ctx.effect(
-        () => prompt.section({ name: 'ams:role', order: 1050, text: () => entry.text, interpolate: false }),
+        () => {
+          const disposers = []
+          disposers.push(prompt.section({ name: 'ams:role', order: 1050, text: () => entry.text, interpolate: false }))
+          // 受限角色（Dreaming / 知识 wiki 建库角色）禁用 shell 与代码执行类工具；
+          // 用该子代理自己的 ctx.tools.restrict 让工具声明、查找、执行保持一致。
+          if (entry.restricted && denyTools.length > 0) {
+            try {
+              const disposer = agent.ctx.tools?.restrict?.({ deny: denyTools })
+              if (typeof disposer === 'function') disposers.push(disposer)
+            } catch {
+              // 宿主没有 tools 服务时由 tools.guard 兜底拒绝
+            }
+          }
+          return () => {
+            for (const dispose of disposers.reverse()) {
+              try {
+                dispose?.()
+              } catch {
+                // ignore
+              }
+            }
+          }
+        },
         'ams.role-section()',
       )
+      byAgent.set(String(agent?.id ?? key), entry)
       return true
     },
     release(childId) {
@@ -97,10 +127,20 @@ export function createRolePromptRegistry() {
         // 清理失败不影响结果
       }
       pending.delete(key)
+      for (const [agentId, candidate] of byAgent) {
+        if (candidate === entry) byAgent.delete(agentId)
+      }
       return true
     },
     peek(childId) {
       return pending.get(String(childId))?.text ?? null
+    },
+    // 给 tools.guard 用：按 Agent/Session 查它被指派的角色（普通主会话没有登记 → null）。
+    policyFor(agent) {
+      if (!agent) return null
+      const entry = byAgent.get(String(agent.id ?? '')) ?? pending.get(String(agent.session?.id ?? agent.id ?? '')) ?? null
+      if (!entry) return null
+      return { role: entry.role, library: entry.library, restricted: entry.restricted }
     },
     size() {
       return pending.size
@@ -108,7 +148,7 @@ export function createRolePromptRegistry() {
   }
 }
 
-export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usageTracker = null, rolePrompts = null }) {
+export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usageTracker = null, rolePrompts = null, onRoleSession = null }) {
   const limit = 8
   let active = 0
   const waiters = []
@@ -167,7 +207,8 @@ export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usa
     try {
       const label = `AMS ${role} ${meta?.recordFile ?? (meta?.batchIndex ? `batch ${meta.batchIndex}` : '')}`.trim()
       if (rolePrompts && reservedChildId) {
-        rolePrompts.reserve(reservedChildId, prompt)
+        const policyRole = role === 'organizer' ? 'dreaming-organizer' : (role === 'analyzer' ? 'dreaming-analyzer' : role)
+        rolePrompts.reserve(reservedChildId, prompt, { role: policyRole, restricted: true })
         reserved = true
       }
       const taskMessage = typeof meta?.taskMessage === 'string' && meta.taskMessage.trim()
@@ -189,6 +230,14 @@ export function createRoleRunner({ ctx, anchor, models = {}, log = () => {}, usa
           if (childAgent) rolePrompts.attach(childAgent)
         } catch {
           // 系统提示词在 agent/created 时已挂；这里只是补挂保险
+        }
+      }
+      // 登记 Dreaming 自己的角色子代理会话：选材永远跳过，防止 Dreaming 整理自己造成自循环。
+      if (onRoleSession && activation?.childId) {
+        try {
+          onRoleSession(activation.childId, { role, label })
+        } catch (error) {
+          log(`AMS：登记角色子代理会话失败：${error?.message ?? error}`)
         }
       }
       let result = null

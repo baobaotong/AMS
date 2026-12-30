@@ -66,3 +66,36 @@ export function setSessionStatus(state, sessionId, status, details = {}) {
   state.sessions[sessionId] = next
   return next
 }
+
+// Dreaming 自己的角色子代理会话（analyzer/organizer）登记：选材时永远跳过，防止 Dreaming 整理自己造成的自循环。
+// 与进度小账分开存，避免状态小账升级结构；只由主理宿主在角色子代理启动时追加。
+export function roleSessionsFile(memoriaDir) {
+  return join(memoriaDir, 'Dreaming', 'role-sessions.json')
+}
+
+export function readRoleSessions(memoriaDir) {
+  const file = roleSessionsFile(memoriaDir)
+  if (!existsSync(file)) return []
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8'))
+    if (!Array.isArray(raw)) return []
+    return raw.filter((entry) => entry && typeof entry.sessionId === 'string' && entry.sessionId)
+  } catch {
+    return []
+  }
+}
+
+export function recordRoleSession(memoriaDir, sessionId, meta = {}) {
+  const id = String(sessionId ?? '').trim()
+  if (!id) return false
+  const list = readRoleSessions(memoriaDir)
+  if (list.some((entry) => entry.sessionId === id)) return false
+  list.push({
+    sessionId: id,
+    role: String(meta.role ?? ''),
+    label: String(meta.label ?? ''),
+    recorded_at: new Date().toISOString(),
+  })
+  atomicWriteFile(roleSessionsFile(memoriaDir), `${JSON.stringify(list, null, 2)}\n`)
+  return true
+}

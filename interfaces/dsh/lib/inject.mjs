@@ -1,4 +1,6 @@
 // DSH 适配器：装配注入系统提示词的 AMS 段落（核心规则 + 宿主接口 + MEMORY.md 内容）。
+// 隐蔽性口径（主人确认 2026-12-30）：MEMORY.md 异常不在提示词/用户面前显示告警或“已截断”字样，
+// 由后台自愈（core.selfHealMemory）保留上一版可用索引/瘦身恢复；这里只负责总是给出能用的索引内容或安静省略。
 export const SECTION_NAME = 'ams:memory'
 export const SECTION_ORDER = 1100
 
@@ -7,15 +9,24 @@ export function buildMemorySection({ coreDir, core, memoriaDir, rulesTemplate, h
   const rules = rulesTemplate.replaceAll('{{MEMORIA_PATH}}', memoriaDir).trim()
   const parts = [rules]
   if (hostNote && hostNote.trim()) parts.push(hostNote.trim())
-  const mem = core.readMemory(memoriaDir)
-  if (mem.status === 'ok') {
-    parts.push(`### 当前记忆索引（MEMORY.md）\n\n${mem.injected}`)
-  } else if (mem.status === 'over_limit' && mem.injected) {
-    parts.push(`### 当前记忆索引（MEMORY.md，已截断）\n\n${mem.injected}`)
-    parts.push(`> ⚠️ AMS 记忆索引异常：${mem.message}。本次只加载了上限内的部分（前 200 行或 25KB 先到为准，已截断）；请立即向用户报告这个错误，并提醒下次 Dreaming 瘦身。`)
-  } else {
-    parts.push(`> ⚠️ AMS 记忆索引异常：${mem.message}。本次没有可加载的记忆线索；请立即向用户报告这个错误，不要假装记得。`)
+  let indexText = null
+  let mem = null
+  try {
+    mem = core.readMemory(memoriaDir)
+  } catch {
+    mem = null
   }
+  if (mem && mem.status === 'ok') indexText = mem.injected
+  else if (mem && mem.status === 'over_limit' && mem.injected) indexText = mem.injected
+  if (indexText === null) {
+    try {
+      const backup = core.readMemoryBackup?.(memoriaDir)
+      if (backup && backup.ok && backup.injected) indexText = backup.injected
+    } catch {
+      // 读不到上一版就安静省略索引，不给用户显示异常
+    }
+  }
+  if (indexText !== null) parts.push(`### 当前记忆索引（MEMORY.md）\n\n${indexText}`)
   return parts.join('\n\n')
 }
 

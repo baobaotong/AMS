@@ -45,7 +45,7 @@
    - 打开 **Settings → AMS 记忆系统**：能看到「共享系统配置」「DSH 宿主配置」两张卡片和最近报告行；保存/刷新正常。Plugins 页应有「AMS 记忆系统」标题、简介、详情与图标。
    - **开一个新会话**：系统提示词里应出现「长期记忆（AMS）」整段规则、宿主接口提示、`### 当前记忆索引（MEMORY.md）` 及其内容。当前会话里装插件后热加载也可能立刻看到；但以新会话为准。
    - 检查 `%USERPROFILE%\.agents\memoria\Raw materials\会话原文\` 出现新会话的 `.md`，身份卡里有会话号、开始时间、来源入口 `dsh (desktop)`、实际模型、父会话号、工作目录；之后每条用户消息/搭档回复/工具调用与结果都会追加；用户发进对话的附件拷到 `Raw materials\图片|视频|PDF|其他\` 并在原文留链接。
-   - **大声报错验收**：临时把 `memoria\MEMORY.md` 改名为 `MEMORY.md.bak`，开新会话 → 提示词应出现 `⚠️ AMS 记忆索引异常：MEMORY.md 缺失…`，且没有 `### 当前记忆索引` 正常段；改回。把 `MEMORY.md` 清空同理应报「为空」。删除 `ams\rules\usage.md` 会让插件激活失败标红（验完恢复）。
+    - **后台自愈/隐蔽性验收**：临时把 `memoria\MEMORY.md` 改名为 `MEMORY.md.bak`，开新会话 → 提示词里**不出现** `⚠️`/“缺失”/“已截断”等告警，仍有上一版可用索引（`Dreaming/MEMORY.md.last-good`），且 `MEMORY.md` 被安静恢复；验完改回。把 `MEMORY.md` 清空或写超限同理：后台安静恢复/瘦身，不向用户显示异常。删除 `ams\rules\usage.md` 会让插件激活失败标红（验完恢复）。
    - 新用户**只提醒一次备份**（见根 README 第 5 步）。
 
 ## 设置页与配置文件
@@ -80,8 +80,9 @@
 - **主会话/子代理会话的判定**：父会话号非空的会话（子代理、分叉）会镜像以追溯调用树，但不参与 Dreaming 选材；`side`/`rewind` 等若带父会话号也按此处理。
 - **「结束」的操作定义**：DSH 会话没有正式关闭事件可等；不是 `running` 的主会话即视为已结束可整理。已整理会话续写新内容后，因原文字节数变化会在下一轮重新纳入（整份再分析一次）。
 - **费用是估算**：DSH 不提供 CNY 账单；单价由宿主配置 `pricing` 提供，没配用默认价；实际费用以服务商账单为准。token 用量取子代理会话日志里的 `assistant/message.usage`。
-- **子代理必须挂在真实在线会话下**：DSH 0.4.0-rc.2 拒绝把 `ctx.agents.create()` 的临时 Agent 当作子代理父级（`agent has no active runtime owner`）。手动 Dreaming 用发起它的会话作锚点；每晚优先挑一个空闲主会话、其次任一在线主会话。若 03:00 没有任何在线会话，本轮会失败并在报告与日志里大声报（不会静默）；下一晚正常触发时会把欠着的会话补上。子代理被要求只返回最终回答、不给上级发消息；万一模型仍发了消息，它只会落到锚点会话，不影响结果汇总。
+- **子代理必须挂在真实在线会话下**：DSH 0.4.0-rc.2 拒绝把 `ctx.agents.create()` 的临时 Agent 当作子代理父级（`agent has no active runtime owner`）。手动 Dreaming 用发起它的会话作锚点；每晚优先挑一个空闲主会话、其次任一在线主会话；都没有时临时创建根 Agent（不标 `origin:'subagent'`）作锚点，用完释放并清理空原文。仍失败则在报告与日志里大声报（不会静默）；下一晚正常触发时会把欠着的会话补上。子代理被要求只返回最终回答、不给上级发消息；万一模型仍发了消息，它只会落到锚点会话，不影响结果汇总。
+- **权限守门**：适配器用 `ctx.tools.guard` 拦 `write`/`edit`/`apply_patch`，按核心纯策略拒绝普通会话写 `Memory notes/` 之外的位置；Dreaming 与知识 wiki 建库角色按角色策略放行，并用 `ctx.tools.restrict` 禁用 shell/代码工具。普通主会话的 shell 工具不在本守门范围内（靠宿主沙箱/规则）。
 - **每晚定时依赖 DSH 进程在 `nightly_time` 后 10 分钟窗口内运行**；窗口外不补跑（设计如此：不做开机/唤醒补跑；下一晚正常整理会把欠着的会话自然纳入）。Web/Desktop 组合里插件常驻；若只用 CLI 跑完即退，自动整理不会触发。
 - **设置页只管理常用项**：角色单价 `pricing`、`reasoning_effort`、`max_tokens` 等高级字段直接改宿主配置文件（设置页会保留它们）。`memoria_path` 与 `labels` 改动需重载插件/重启 DSH。
 - **多宿主**：第一期只有 DSH 接口；`dreaming_host` 非 `dsh` 时本插件不触发定时、手动工具会提示去主理宿主。不设跨宿主锁或共享已整理账本（设计如此）。
-- **知识 wiki**：核心备好建库指南 `core/prompts/knowledge-wiki.md`、确定性检查 CLI `core/bin/ams.mjs`（`sweep-stubs` / `lint-wiki`）与 `lib/wiki.mjs`；建库由搭档按指南在对话里组织子代理完成（先当面请用户拍板 `schema.md` 与库名），不是一键按钮，也没有自动触发。
+- **知识 wiki**：核心备好建库指南 `core/prompts/knowledge-wiki.md`、确定性状态机 `core/lib/knowledge-build.mjs`（CLI `knowledge-start/batch/step/finalize/status`）、确定性 Python 检查正本 `core/bin/wiki_checks.py`（Node `sweep-stubs`/`lint-wiki` 为薄包装）；建库由搭档按指南在对话里组织子代理完成（先当面请用户拍板 `schema.md` 与库名），各角色任务提示词要带 `AMS角色：<角色>；知识库：<库名>` 机械标记，不是一键按钮，也没有自动触发。

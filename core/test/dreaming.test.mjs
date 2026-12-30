@@ -162,7 +162,7 @@ test('Dreaming 成功一轮：并行 analyzer → 全部完成后 organizer → 
   }
 })
 
-test('分批：每批最多 20 份，一批全部完成后才 organizer，再下一批', async () => {
+test('分批：每批最多 20 份；所有批次的 analyzer 全部完成后 organizer 全轮只跑一次', async () => {
   const t = makeMemoria()
   try {
     assert.equal(BATCH_SIZE, 20)
@@ -179,12 +179,13 @@ test('分批：每批最多 20 份，一批全部完成后才 organizer，再下
     assert.equal(out.success, 21)
     const roles = fake.calls.map((c) => c.role)
     assert.equal(roles.filter((r) => r === 'analyzer').length, 21)
-    assert.equal(roles.filter((r) => r === 'organizer').length, 2)
-    assert.equal(roles[20], 'organizer')
-    assert.equal(roles[21], 'analyzer')
-    assert.equal(fake.calls[20].meta.batchIndex, 1)
+    assert.equal(roles.filter((r) => r === 'organizer').length, 1)
+    assert.deepEqual(roles.slice(0, 21), Array(21).fill('analyzer'))
+    assert.equal(roles[21], 'organizer')
+    assert.equal(fake.calls[20].meta.batchIndex, 2)
     assert.equal(fake.calls[21].meta.batchIndex, 2)
-    assert.equal(fake.calls[22].meta.batchIndex, 2)
+    assert.match(fake.calls[21].meta.taskMessage, /本轮共 2\/2 批/)
+    assert.match(fake.calls[21].meta.taskMessage, /analyzer 成功 21 份/)
     assert.equal(out.indexEntries, 21)
     assert.equal(out.failures.length, 0)
   } finally {
@@ -339,9 +340,10 @@ test('预算闸中途挡下：已跑完的批成功，剩余批未运行且保�
     assert.equal(out.success, 20)
     assert.equal(out.failed, 1)
     assert.match(out.failures[0].reason, /预算闸挡下未运行/)
-    assert.equal(out.organizerDone, false)
+    assert.equal(out.organizerDone, true)
     assert.equal(fake.calls.filter((c) => c.role === 'analyzer').length, 20)
     assert.equal(fake.calls.filter((c) => c.role === 'organizer').length, 1)
+    assert.equal(fake.calls.at(-1).role, 'organizer')
     const state = readState(t.memoriaDir).state
     assert.equal(state.sessions.s21, undefined)
     assert.equal(state.sessions.s01.status, 'organized')
